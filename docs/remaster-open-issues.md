@@ -1,97 +1,89 @@
 # Remaster port: open issues
 
-Current list of known problems and untested areas on 5.01. Keep it short and current: remove an
-entry when it is fixed (and record the fix in `remaster-port-status.md`, the chronological log),
-update an entry when something new is learned.
+Current list of known problems, limitations and untested areas on 5.x (5.01, 5.01c, 5.02). Keep it
+short and current: remove an entry when it is fixed (and record the fix in
+`remaster-port-status.md`, the chronological log), update an entry when something new is learned.
 
-Test setup unless noted: Pico 4 over Virtual Desktop (VDXR), symmetric projection
-(`native_stereo=0`), 1748x1468 per eye, FXAA, No-AA route, `AllowShafts=false`.
+Test setup unless noted: AMD RX 7900 XTX, Pico 4 over Virtual Desktop (VDXR, symmetric field of
+view, `native_stereo=0`), 2292x1884 per eye, FSR per eye, the 5.x VR settings of the launcher
+(**Configure Settings for VR**), gamepad, third person.
 
 Requirement on AMD GPUs: Adrenalin 26.9.2 or newer. Older drivers render some 5.x grass solid
 black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
-## Bugs
+---
 
-### Camera-attached light in cutscenes moves with the head
-- Some cutscenes (clearly visible in a dark evening scene at a camp fire, also in a brighter one)
-  have a light attached to the camera, pointing where the camera looks (2026-10-17). Flat this is
-  invisible; in VR it follows head turns like a head lamp and moves its light spot around.
-- Wanted: the light keeps the cutscene camera's own direction (no HMD rotation).
-- Cause: REDengine places each camera light from the render camera's position and yaw only
-  (`CameraLightPlacement`, called solely by the frame light list that also reads
-  `[Rendering] DisableAllCameraLights`); the mod composes the HMD rotation into that yaw.
-- Fix in `64b7aad` (pending headset check): the placement is hooked and gets the game camera's
-  yaw, recorded wherever the mod composes the HMD rotation (gameplay view rebuild and the Full VR
-  reused-camera fallback). Null-HMD check: with the head turned 20 degrees the light keeps the
-  camera direction. Camera cuts are unaffected (the light follows each shot's camera as flat).
-  Open: headset check; 4.04 regression run (its address 0x718310 has no signature check).
+## Bugs
 
 ### Distant water switches between blue and white depending on head pose
 - River seen from the Kaer Morhen balcony. It shows either blue or white. Holding the head still
   keeps the current state; moving the head switches it. Some head poses show white in the left eye
   and blue in the right (2026-10-15, with light shafts off, so the shafts are ruled out).
-- Not reproducible with the static null HMD (only the pose changes it). Does not occur on 4.04 at the
-  same spot.
-- Suspect: a view-dependent water term (reflection, reflection probe selection, screen-space
-  reflection or water fog; 5.01 adds `[PostProcess] WaterFogPerPixel=true`) that switches at a
-  threshold of the camera angle or position. Next step: a test script with small camera movements on
-  the balcony and a flat check (without the mod) with the same movements.
-- Not seen on Linux (2026-10-24, Heroic, GE-Proton, WiVRn, Pico 4, the 5.x VR settings from
-  `configure`, so screen-space reflections off): the river from Kaer Morhen looked correct. Next
-  check: the same spot on Windows with the current settings and driver.
+- Not reproducible with the static null HMD (only the pose changes it). Does not occur on 4.04 at
+  the same spot. Not seen on Linux (2026-10-24, WiVRn, screen-space reflections off).
+- Suspect: a view-dependent water term (reflection probe selection, screen-space reflection or
+  water fog; 5.x adds `[PostProcess] WaterFogPerPixel=true`) that switches at a threshold of the
+  camera angle or position. Next steps: the same spot on Windows with the current settings and
+  driver; a test script with small `hmd` head movements on the balcony.
 
-## Usability
+### Rare crashes at game start or exit
+- Seen occasionally while playing 5.01 (2026-11-15: one crash on exit, one access violation inside
+  the game executable at start). Not reproducible so far and not attributed to the mod; to watch.
 
-### Gameplay HUD is head-locked and close to the edges of the view
-- The HUD works, but it follows the head and its elements sit near the borders of the field of view,
-  which makes them hard to read (2026-10-15). Head-locked is the upstream design (also on 4.04;
-  `hud_controller_locked=1` is an experimental alternative). Options to try: `[openxr] hud_size`
-  (0.5-1.5), `hud_stereo_shift_px` (perceived depth), the in-game HUD editor (`Insert`, needs the
-  editor script; untested on 5.01).
-- `hud_size=0.8` was clearly better to read than 1.0 (2026-10-15). `hud_size=0.85` with
-  `hud_controller_locked=1` (HUD stays in place when turning the head) works well on 5.01 and is
-  much better to read (2026-10-16). Kept open until it is a default or a launcher setting.
-- With `hud_controller_locked=1`, Full VR cutscenes and dialogues kept a head-locked HUD, so
-  subtitles followed the head. Since 2026-11-15 the lock also applies there (confirmed in the headset on
-  5.01, Pico 4 over Virtual Desktop). The loading screens with the 2D parallax pictures are world-locked
-  since 2026-11-15 too (startup panel fix).
-- With the game's DLSS per eye the lock had no effect (HUD always head-locked; #23, fix in #33,
-  confirmed by the reporter on 2026-11-17). The same reporter (NVIDIA, Steam Frame over SteamVR) still
-  saw a head-locked HUD with FSR and FXAA: there the game also records the HUD and the final image on
-  different queues, and `steady_icons=1` kept the submission-order match from starting. A test build
-  with `steady_icons=0` and `[engine] remaster_submitted_hud_join=1` fixed it in both modes (confirmed
-  2026-11-22). Since then the join is on by default on 5.01 and `steady_icons` is ignored there.
+## Limitations and usability
 
 ### Crossbow reticle does not follow vertical aim with the controller-locked HUD
-- Reported in #23 (2026-11-17): with `hud_controller_locked=1` the crossbow aim follows the vertical
-  mouse/stick movement, but the reticle stays in the centre of the HUD, so the vertical aim cannot be
-  read. Likely cause: the mod locks the game camera's pitch for VR, so the game no longer pitches the
-  camera when aiming and its reticle stays centred. Not investigated yet; to do: check whether the
-  reticle can be placed along the actual aim direction (also with the head-locked HUD).
+- Reported in #23 (2026-11-17): with `hud_controller_locked=1` the crossbow aim follows the
+  vertical stick/mouse movement, but the reticle stays in the centre of the HUD, so the vertical aim
+  cannot be read. Likely cause: the mod locks the game camera's pitch for VR, so the game no longer
+  pitches the camera when aiming and its reticle stays centred. Not investigated yet.
 
-### Anti-aliasing on 5.01
-- Edges looked rough at Virtual Desktop "High" (1748x1468 per eye). Rendering at the runtime's
-  "Ultra" recommendation (1872x1572) was much better (2026-10-16).
-- Since 2026-10-25 FSR per eye is available (launcher switch, checked in the headset): smoother
-  edges and less GPU load than FXAA, a little softer. Full FOV at VD "Ultra" (2880x2872 per eye) is
-  not quite 90 fps on an RX 7900 XTX even with FSR; a slightly reduced FOV is the likely sweet spot
-  (not measured yet). DLSS per eye is untested in this fork (no NVIDIA GPU).
+### Gameplay HUD follows the head by default
+- Head-locked is the upstream design. The launcher's **Controller-locked HUD** option
+  (`[openxr] hud_controller_locked=1`) with `hud_size=0.85` keeps the HUD, subtitles and dialogue
+  choices in the recentered direction and is clearly easier to read; it is the recommended setup
+  but not the default yet.
 
-## Untested in the headset
-- Aiming (crossbow).
+### Scene behind the system menu
+- The menu renders one centred view (no double image); the scene behind it is anti-aliased but
+  shimmers slightly and is a little less smooth than gameplay. Accepted (2026-11-18).
+
+### Anti-aliasing and upscaling
+- FXAA, FSR per eye and DLSS per eye (NVIDIA) are available. XeSS keeps one history for both eyes,
+  so the launcher does not offer it. TAAU does not exist on 5.x.
+
+## Untested
+
+- **5.01c and 5.02 in a headset** (headless null-HMD runs passed; headset check in #36).
+- **DLSS per eye on 5.02** (#35) and DLSS under Proton on 5.02 (5.02 no longer blocks Streamline
+  under Wine; the mod's bypass is not needed there).
+- The cutscene camera light fix (`64b7aad`: camera-attached lights keep the cutscene camera's yaw
+  instead of following the head; checked with the null HMD on 5.01 and 4.04): headset check on 5.x
+  and 4.04.
+- 4.04 headset check of the menu panel and menu mono camera changes (#30/#31 apply to 4.04 too).
+- Headsets and runtimes other than a Pico 4 over Virtual Desktop on Windows and WiVRn on Linux;
+  NVIDIA GPUs beyond one user's setup.
+- VR controllers and the first-person mode on 5.x.
 
 ## Not ported yet
-- Foliage native snapshot (V1521) on 5.01.
-- Native asymmetric projection (symmetric runtimes only so far).
-- TAAU and RT backends (5.01 keeps the No-AA route; the game's own FSR and DLSS run per eye
-  instead, see above).
+
+- Native asymmetric projection: runtimes with an asymmetric per-eye field of view (Quest over
+  SteamVR/Steam Link, Quest Link, WiVRn) get a wider centred image per eye with about a third
+  cropped away.
+- TAAU and ray tracing backends, AER + AFW, OptiScaler, ReShade and OFXR frame generation.
+- Foliage native snapshot (V1521): falls back on every draw on 5.x (it expects the 4.04 vertex
+  shader binding layout).
+- Far camera modes (also not supported on 4.04).
 
 ## Verified in the headset (for reference)
-- Third-person gameplay with correct 3D depth in both eyes, intro, menus, loading screens, HUD,
-  fire/smoke (2026-10-13).
-- Cutscenes, including the cinema camera position (2026-10-15).
-- Combat: combat tutorial and the first ghoul fight work well (2026-10-15).
-- Horse riding: works, nothing unusual (2026-10-15).
-- Grass correct with the AMD driver update; sky gradients smooth in the headset (the banding in
-  null-driver eye captures is a capture artefact) (2026-10-17).
-- Overall "nice and playable" at 90 Hz with diagnostics off, no stutter (2026-10-15).
+
+Details and dates in `remaster-port-status.md`. On 5.01, Pico 4 over Virtual Desktop:
+- Third-person gameplay with correct 3D depth, intro, menus, loading screens, combat, horse riding,
+  cutscenes and dialogues, fire and smoke.
+- Controller-locked HUD including subtitles in Full VR cutscenes (2026-11-15); world-locked
+  loading screen pictures; no flash at camera cuts with FSR per eye.
+- FSR per eye (since 2026-10-25); system menu as one view without double image and sun shadows
+  identical in both eyes (2026-11-18).
+- Ongoing playthrough on 5.01 since 2026-10-19 without blockers.
+- On NVIDIA (one user, RTX 5090, SteamVR): DLSS per eye, and the controller-locked HUD with DLSS,
+  FSR and FXAA (2026-11-17/22).
