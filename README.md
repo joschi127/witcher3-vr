@@ -9,9 +9,10 @@
 > integrations and nearly all of the code in this repository are their work. This fork only adds
 > support for The Witcher 3 Remastered (patch 5.x) on top of it.
 
-The goal of this fork is to support both the latest Next-Gen version (4.04) and the latest
-Remastered version (5.x) of the game. Once Remastered support is stable and has at least all
-essential features, support for Next-Gen may be dropped.
+This fork supports both the latest Next-Gen version (4.04) and the Remastered version (patches
+5.01, 5.01c and 5.02) of the game; see [Supported game versions](#supported-game-versions).
+Support for Next-Gen may be dropped in a later release once Remastered support is stable and has
+all essential features.
 
 Play The Witcher 3 in VR with configurable stereo rendering, a movable VR HUD, first-person gameplay, cinema modes, DLSS, DLAA and TAAU support, optional frame generation, ReShade and OptiScaler integration. On Remastered 5.x only a subset is available so far; see [Remastered (5.x) status](#remastered-5x-status) below.
 
