@@ -52,7 +52,7 @@ Turn off automatic game updates (GOG Galaxy, Heroic, Steam) to stay on a support
 ## Remastered (5.x) status
 
 Remastered support is a playable beta: in third-person Stereo the game has been fully playable so
-far, and a complete playthrough on 5.01 is in progress (no blockers yet). Several features of the
+far, and a complete playthrough on 5.x is in progress (no blockers yet). Several features of the
 Next-Gen version are not ported yet (see below). It supports patches 5.01,
 5.01c and 5.02 and is developed and tested with the GOG release on an AMD GPU with a Pico 4 over
 Virtual Desktop. Newer patches are detected and the mod stays inactive there until it supports

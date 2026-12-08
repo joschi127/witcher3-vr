@@ -84,6 +84,7 @@ Details and dates in `remaster-port-status.md`. On 5.01, Pico 4 over Virtual Des
   loading screen pictures; no flash at camera cuts with FSR per eye.
 - FSR per eye (since 2026-10-25); system menu as one view without double image and sun shadows
   identical in both eyes (2026-11-18).
-- Ongoing playthrough on 5.01 since 2026-10-19 without blockers.
+- Ongoing playthrough since 2026-10-19 without blockers (on 5.01, continued on the latest 5.x
+  patch).
 - On NVIDIA (one user, RTX 5090, SteamVR): DLSS per eye, and the controller-locked HUD with DLSS,
   FSR and FXAA (2026-11-17/22).
