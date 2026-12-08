@@ -42,6 +42,14 @@ constexpr bool engine_hooks_supported(Build build) {
     return build == Build::NextGen404;
 }
 
+// True for every recognized Remaster (5.x) build. Code that only reads INI
+// switches, or that takes its addresses from engine_addresses (0 = unknown on
+// that build, the hook stays off), gates on this. Code that still uses fixed
+// 5.01 addresses compares with Build::Remaster501 instead.
+constexpr bool is_remaster(Build build) {
+    return build == Build::Remaster501;
+}
+
 constexpr const char* name(Build build) {
     switch (build) {
     case Build::NextGen404:

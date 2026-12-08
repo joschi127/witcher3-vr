@@ -1390,7 +1390,7 @@ w3vr::game_build::Build running_game_build();
 // root CBV b1, appended to the game's root signatures, and the smoke draw
 // binds it to the VS b1 address.
 bool real_smoke_gs_root_cbv_route_active() {
-    return running_game_build() == w3vr::game_build::Build::Remaster501 &&
+    return w3vr::game_build::is_remaster(running_game_build()) &&
         real_smoke_world_up_binding_route_active();
 }
 
@@ -15766,7 +15766,7 @@ void apply_hud_frame_scale() {
 // non-square size works, so drop 8 rows (0.3 %). Applied to the INI size and
 // again to the runtime's recommended size (render_size_from_runtime).
 void avoid_square_render_size() {
-    if (running_game_build() == w3vr::game_build::Build::Remaster501 &&
+    if (w3vr::game_build::is_remaster(running_game_build()) &&
         g_config.render_width > 8 &&
         g_config.render_width == g_config.render_height) {
         g_config.render_height -= 8;
@@ -16950,8 +16950,7 @@ void load_config() {
         // unless the key is set.
         g_config.hud_filtered_sampling =
             read_ini_bool("openxr", "hud_filtered_sampling",
-                running_game_build() ==
-                    w3vr::game_build::Build::Remaster501);
+                w3vr::game_build::is_remaster(running_game_build()));
         g_config.hud_controller_locked =
             read_ini_bool("openxr", "hud_controller_locked", false);
         {
@@ -17410,8 +17409,7 @@ void load_config() {
         {
             const int pair_barrier_lag =
                 read_ini_int("perf", "pair_barrier_lag", 1);
-            const bool lag_build_supported = running_game_build() ==
-                w3vr::game_build::Build::Remaster501;
+            const bool lag_build_supported = w3vr::game_build::is_remaster(running_game_build());
             g_config.perf_pair_barrier_lag = lag_build_supported
                 ? std::clamp(pair_barrier_lag, 0, 1)
                 : 0;
@@ -17486,7 +17484,7 @@ void load_config() {
         // eye pair is then never accepted and both eyes show the alternating
         // backbuffer (flicker). Run the No-AA route there.
         g_config.remaster_engine_dlss = false;
-        if (running_game_build() == w3vr::game_build::Build::Remaster501 &&
+        if (w3vr::game_build::is_remaster(running_game_build()) &&
             g_config.temporal_backend != TemporalBackend::None) {
             // [FEATURE:REMASTER-ENGINE-DLSS 1/6] DLSS stays the game's own:
             // the transport is No-AA, and per-eye histories come from
@@ -17517,7 +17515,7 @@ void load_config() {
         // temporal backend; FSR is the game's choice (AAMode 5). Default on
         // (this fork): without FSR in the game the hooks pass through.
         g_config.remaster_fsr_per_eye = false;
-        if (running_game_build() == w3vr::game_build::Build::Remaster501) {
+        if (w3vr::game_build::is_remaster(running_game_build())) {
             g_config.remaster_fsr_per_eye =
                 read_ini_bool("engine", "remaster_fsr_per_eye", true);
             if (g_config.remaster_fsr_per_eye) {
@@ -17540,7 +17538,7 @@ void load_config() {
         // pair was ever accepted (#23). Steady icons are ignored while the
         // join is active.
         g_config.remaster_submitted_hud_join =
-            running_game_build() == w3vr::game_build::Build::Remaster501 &&
+            w3vr::game_build::is_remaster(running_game_build()) &&
             read_ini_bool("engine", "remaster_submitted_hud_join", true);
         if (g_config.remaster_submitted_hud_join) {
             log_line("Submitted HUD join on 5.01: engine_dlss=%d "
@@ -17551,7 +17549,7 @@ void load_config() {
         }
         // [FIX:REMASTER-ZERO-SIZE-SWAPCHAIN-QUEUE 1/2]
         g_config.remaster_skip_zero_size_swapchain =
-            running_game_build() == w3vr::game_build::Build::Remaster501 &&
+            w3vr::game_build::is_remaster(running_game_build()) &&
             read_ini_bool("engine", "remaster_skip_zero_size_swapchain", false);
         // [DIAG:SWAPCHAIN-QUEUE-TOPOLOGY 1/3] The retained HUD join depends
         // on these; log them unconditionally (one line).
@@ -17563,7 +17561,7 @@ void load_config() {
             g_config.remaster_submitted_hud_join ? 1 : 0,
             g_config.remaster_skip_zero_size_swapchain ? 1 : 0);
         g_config.remaster_cut_history_reset =
-            running_game_build() == w3vr::game_build::Build::Remaster501 &&
+            w3vr::game_build::is_remaster(running_game_build()) &&
             read_ini_bool("engine", "remaster_cut_history_reset", true);
         // [FEATURE:REMASTER-SHADOW-PAIR-REUSE 1/7] Sun shadow cascades once
         // per stereo pair (0 off, 1 reuse, 9 depth-pass skip only; this fork:
@@ -17641,7 +17639,7 @@ void load_config() {
         // launcher's start-up normalization) only half-enabled its route: in
         // Full VR dialogues the left eye intermittently showed the right
         // eye's image and the pause menu showed a double image.
-        if (running_game_build() == w3vr::game_build::Build::Remaster501 &&
+        if (w3vr::game_build::is_remaster(running_game_build()) &&
             g_config.native_stereo) {
             g_config.native_stereo = false;
             g_runtime_native_stereo.store(false, std::memory_order_release);
@@ -33629,7 +33627,7 @@ HRESULT WINAPI hook_early_d3d12_create_device(
 }
 
 void install_early_d3d12_device_hook() {
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
+    if (!w3vr::game_build::is_remaster(running_game_build()) ||
         (!descriptor_metadata_hooks_needed() && !g_config.d3d12_debug_layer) ||
         (g_config.renderdoc_capture_enabled &&
             g_config.renderdoc_streamline_device_bridge) ||
@@ -33822,7 +33820,7 @@ w3vr::game_build::Build running_game_build() {
         const char* engine_hooks = "disabled_unknown_build";
         if (w3vr::game_build::engine_hooks_supported(identified)) {
             engine_hooks = "enabled";
-        } else if (identified == w3vr::game_build::Build::Remaster501) {
+        } else if (w3vr::game_build::is_remaster(identified)) {
             engine_hooks = "address_table";
         }
         log_line(
@@ -37527,7 +37525,7 @@ void install_pair_enqueue_after_fence_hooks() {
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
     if ((!fence_wanted && !probe_wanted) ||
         g_config.openxr_mode != kOpenXrModeStereo ||
-        build != w3vr::game_build::Build::Remaster501 || module == nullptr) {
+        !w3vr::game_build::is_remaster(build) || module == nullptr) {
         return;
     }
     if (fence_wanted && g_engine_render_fence_wait == nullptr) {
@@ -38669,7 +38667,7 @@ int __fastcall hook_engine_frustum_aabb_test(void* frustum, const void* bounds) 
 void install_engine_animated_component_visibility_hook() {
     namespace addresses = w3vr::engine_addresses;
     const auto build = running_game_build();
-    const bool remaster = build == w3vr::game_build::Build::Remaster501;
+    const bool remaster = w3vr::game_build::is_remaster(build);
     if (!engine_build_supported() && !remaster) {
         return;
     }
@@ -45503,8 +45501,7 @@ void install_engine_world_vector_to_view_ratio_hook() {
 // corrected camera for both the existing DLSS route and Mode-3 TAAU. Logging
 // remains fully dependent on Diagnostic Logging.
 void install_engine_temporal_camera_builder_hook() {
-    const bool remaster = running_game_build() ==
-        w3vr::game_build::Build::Remaster501;
+    const bool remaster = w3vr::game_build::is_remaster(running_game_build());
     if (!engine_build_supported() && !remaster) {
         return;
     }
@@ -46039,7 +46036,7 @@ void __fastcall hook_engine_dlss_mip_bias(void* frame_data, void* settings, floa
 void install_remaster_dlss_mip_bias_hook() {
     if (!remaster_engine_dlss_stereo_active() ||
         g_config.dlss_mip_bias_offset == 0.0f ||
-        running_game_build() != w3vr::game_build::Build::Remaster501 ||
+        !w3vr::game_build::is_remaster(running_game_build()) ||
         g_engine_dlss_mip_bias != nullptr) {
         return;
     }
@@ -47489,7 +47486,7 @@ void install_remaster_shadow_pair_hooks() {
 void install_remaster_engine_dlss_hooks() {
     namespace addresses = w3vr::engine_addresses;
     if (!remaster_engine_dlss_stereo_active() ||
-        running_game_build() != w3vr::game_build::Build::Remaster501 ||
+        !w3vr::game_build::is_remaster(running_game_build()) ||
         g_engine_dlss_constants_builder != nullptr) {
         return;
     }
@@ -48240,7 +48237,7 @@ const char* resolve_remaster_fsr2_builtin_path(const uint8_t* dispatch) {
 
 void install_remaster_engine_fsr_hooks() {
     if (!remaster_engine_fsr_stereo_active() ||
-        running_game_build() != w3vr::game_build::Build::Remaster501 ||
+        !w3vr::game_build::is_remaster(running_game_build()) ||
         g_engine_fsr_upscale_dispatch != nullptr) {
         return;
     }
@@ -48524,7 +48521,7 @@ void install_remaster_gui_fade_fill_hook() {
         !g_config.openxr_enabled ||
         !mode3_stereo_transport_active() ||
         !retained_hud_projection_route_configured() ||
-        running_game_build() != w3vr::game_build::Build::Remaster501 ||
+        !w3vr::game_build::is_remaster(running_game_build()) ||
         g_engine_gui_fill_rect != nullptr) {
         return;
     }
@@ -54513,7 +54510,7 @@ void install_test_input_fallback_probes() {
 }
 
 void install_gameinput_hooks() {
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
+    if (!w3vr::game_build::is_remaster(running_game_build()) ||
         !test_mode_active()) {
         return;
     }
@@ -63420,7 +63417,7 @@ void render_openxr_test_frame(
     // head turn. Against the early floor-height pose this kind re-anchors once
     // the head is more than 0.5 m away from where it was anchored.
     const int spatial_panel_kind = startup_frontend_panel
-        ? (running_game_build() == w3vr::game_build::Build::Remaster501
+        ? (w3vr::game_build::is_remaster(running_game_build())
             ? 3 : 0)
         : (fullscreen_menu ? 1
         : (cinema_panel ? 2 : 0));
@@ -63901,7 +63898,7 @@ void handle_runtime_mode3_projection_hotkey() {
         return;
     }
     // [FIX:REMASTER-NO-NATIVE-STEREO] No asymmetric projection on 5.01.
-    if (running_game_build() == w3vr::game_build::Build::Remaster501) {
+    if (w3vr::game_build::is_remaster(running_game_build())) {
         log_line(
             "V1352 runtime projection hotkey=F2 ignored route=remaster_501 "
             "present=%llu",

@@ -34,6 +34,9 @@ int main() {
         "engine hooks are disabled on the Remaster until ported");
     require(!engine_hooks_supported(Build::Unknown),
         "engine hooks are disabled on unknown builds");
+    require(is_remaster(Build::Remaster501), "5.01 is a Remaster build");
+    require(!is_remaster(Build::NextGen404) && !is_remaster(Build::Unknown),
+        "4.04 and unknown builds are not Remaster builds");
 
     require(std::strcmp(name(Build::NextGen404), "next-gen-4.04") == 0,
         "4.04 build name");
