@@ -42,6 +42,23 @@ int main() {
         }
     }
 
+    for (const BuildHash& known : kRemaster502) {
+        const auto lookup = find(known.hash);
+        require(lookup.index == static_cast<int>(known.id) &&
+                lookup.build == Build::Remaster502,
+            "5.02 hash is unique and found at its own index");
+        require(entry(known.id).remaster_501 != 0 &&
+                known.hash != entry(known.id).remaster_501 &&
+                known.hash != entry(known.id).next_gen_404,
+            "5.02 hashes extend mapped 5.01 fingerprints and differ from them");
+        require(matches(known.id, known.hash) &&
+                hash_for(known.id, Build::Remaster502) == known.hash,
+            "5.02 hash matches its id");
+    }
+    require(hash_for(Id::RealSmokePs, Build::Remaster502) == 0,
+        "real smoke is unmapped on 5.02");
+    require(std::strcmp(build_name(Build::Remaster502), "5.02") == 0, "5.02 build name");
+
     require(matches(Id::RealSmokeVs, hash_for(Id::RealSmokeVs, Build::Remaster501)),
         "a mapped 5.01 hash matches its id");
     require(!matches(Id::RealSmokePs, hash_for(Id::RealSmokeVs, Build::NextGen404)),

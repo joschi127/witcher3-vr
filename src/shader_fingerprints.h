@@ -51,7 +51,7 @@ enum class Id : uint8_t {
     Count,
 };
 
-enum class Build : uint8_t { NextGen404, Remaster501 };
+enum class Build : uint8_t { NextGen404, Remaster501, Remaster502 };
 
 struct Entry {
     Id id;
@@ -149,18 +149,56 @@ constexpr bool entries_follow_id_order() {
 }
 static_assert(entries_follow_id_order(), "kEntries must be ordered by Id");
 
+// 5.02 recompiled almost every shader. Its hashes for the fingerprints that
+// have a 5.01 value, matched by bytecode structure (same resources, constant
+// buffers and pipeline combinations). Ids missing here (real smoke: its
+// constant buffers changed; aim probe: no structural match for the pixel
+// shader) are unknown on 5.02. 5.01c uses the 5.01 shaders.
+struct BuildHash {
+    Id id;
+    uint64_t hash;
+};
+// clang-format off
+inline constexpr BuildHash kRemaster502[] = {
+    {Id::NativeTemporalTerrainVs, 0x5510C42B3F24C5D5ull},
+    {Id::NativeTemporalTerrainHs, 0xC56564A074C1E5CDull},
+    {Id::NativeTemporalTerrainSecondHs, 0xBC7F336045D2A388ull},
+    {Id::NativeTemporalTerrainDs, 0x7B44DC81793C21F4ull},
+    {Id::DistantTreesVs, 0x10D69F4183BA9B2Full},
+    {Id::DistantTreesPs, 0xB3251339926B1D1Aull},
+    {Id::NearFrondsVs, 0xB1E57CCFCD934EF4ull},
+    {Id::NearFrondsPs, 0x7B66A5D81581C870ull},
+    {Id::HudCompositeVs, 0x82F7643BDEF66804ull},
+    {Id::HudCompositePs, 0x11DF8155D78DCBFAull},
+};
+// clang-format on
+
 constexpr const Entry& entry(Id id) {
     return kEntries[static_cast<size_t>(id)];
 }
 
+constexpr uint64_t remaster_502(Id id) {
+    for (const BuildHash& known : kRemaster502) {
+        if (known.id == id) {
+            return known.hash;
+        }
+    }
+    return 0;
+}
+
 constexpr uint64_t hash_for(Id id, Build build) {
-    return build == Build::NextGen404 ? entry(id).next_gen_404 :
-                                        entry(id).remaster_501;
+    switch (build) {
+    case Build::NextGen404: return entry(id).next_gen_404;
+    case Build::Remaster501: return entry(id).remaster_501;
+    case Build::Remaster502: return remaster_502(id);
+    }
+    return 0;
 }
 
 constexpr bool matches(Id id, uint64_t hash) {
     const Entry& e = entry(id);
-    return hash != 0 && (hash == e.next_gen_404 || hash == e.remaster_501);
+    return hash != 0 && (hash == e.next_gen_404 || hash == e.remaster_501 ||
+        hash == remaster_502(id));
 }
 
 struct Lookup {
@@ -179,6 +217,11 @@ constexpr Lookup find(uint64_t hash) {
                 return {static_cast<int>(index), Build::Remaster501};
             }
         }
+        for (const BuildHash& known : kRemaster502) {
+            if (known.hash == hash) {
+                return {static_cast<int>(known.id), Build::Remaster502};
+            }
+        }
     }
     return {-1, Build::NextGen404};
 }
@@ -195,7 +238,12 @@ constexpr const char* stage_name(Stage stage) {
 }
 
 constexpr const char* build_name(Build build) {
-    return build == Build::NextGen404 ? "4.04" : "5.01";
+    switch (build) {
+    case Build::NextGen404: return "4.04";
+    case Build::Remaster501: return "5.01";
+    case Build::Remaster502: return "5.02";
+    }
+    return "?";
 }
 
 }  // namespace w3vr::shader_fingerprints
