@@ -41,13 +41,12 @@ as a runtime dependency.
 | --- | --- | --- | --- |
 | Next-Gen 4.04 | 4.0.0.103190 | original mod | Supported, full feature set of the original mod |
 | Remastered 5.00b, 5.00c | | | Not supported (mod stays inactive) |
-| Remastered 5.01 | 5.0.0.1048522 | v0.9.8v2-remastered.1 | Supported |
-| Remastered 5.01c | 5.0.0.1090142 | v0.9.8v2-remastered.7 | Supported |
-| Remastered 5.02 | 5.0.0.1145604 | v0.9.8v2-remastered.7 | Supported |
+| Remastered 5.01 | 5.0.0.1048522 | v0.9.8v2-remastered.1 | Supported, for details see [status](#remastered-5x-status) |
+| Remastered 5.01c | 5.0.0.1090142 | v0.9.8v2-remastered.7 | Supported, for details see [status](#remastered-5x-status) |
+| Remastered 5.02 | 5.0.0.1145604 | v0.9.8v2-remastered.7 | Supported, for details see [status](#remastered-5x-status) |
 | Newer patches | | | Not supported yet: the mod detects them and stays inactive |
 
-On 5.x the mod offers a subset of its features so far; see
-[Remastered (5.x) status](#remastered-5x-status) for details. The executable version is shown in the properties of `bin\x64_dx12\witcher3.exe` (Details tab).
+The executable version is shown in the properties of `bin\x64_dx12\witcher3.exe` (Details tab).
 Turn off automatic game updates (GOG Galaxy, Heroic, Steam) to stay on a supported version.
 
 ## Remastered (5.x) status
