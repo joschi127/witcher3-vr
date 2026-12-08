@@ -6,5 +6,6 @@ Collected on `remaster` since v0.9.8v2-remastered.6; this file becomes the next 
 ## Changes compared to v0.9.8v2-remastered.6
 
 - Supports game version 5.01c (the PC hotfix after 5.01) in addition to 5.01 and Next-Gen 4.04.
-- Supports game version 5.02. Not yet available there: per-eye temporal camera records for DLSS per
-  eye, per-eye screen-space shadow noise, and the Streamline bypass for Wine/Proton.
+- Supports game version 5.02, with the same features as on 5.01. 5.02 no longer blocks Streamline
+  under Wine/Proton, so the mod's Wine bypass is not needed there (DLSS under Proton on 5.02 is not
+  tested yet).

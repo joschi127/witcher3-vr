@@ -1266,7 +1266,8 @@ values from the displacements of the matched instructions:
 - ViewRebuild and RenderSceneSetup are the same code with other register allocation and a larger
   stack frame (scene descriptor read up to about +0xF9B4).
 
-Three code checks are documented gaps (`kKnownGaps`), the code that needs them stays off on 5.02:
+Three code checks were first documented gaps (`kKnownGaps`, closed below), the code that needs
+them stayed off on 5.02:
 TemporalCameraBuild (rewritten into a field copy; DLSS per eye runs without per-eye temporal camera
 records), the screen-shadow noise read (counter loaded through rsi; GTAO noise is still paired) and
 the Streamline Wine gate (rebuilt). Address check: 77/77 on 5.01 and 5.01c, 74/74 on 5.02.
@@ -1280,6 +1281,25 @@ stereo with hooks as on 5.01 apart from the gaps; shader census 0/29, bytecode d
 V6 (both commits) passed: 14/14 captures, stereo, census 10/29 as on 5.01, sun-shadow pair reuse
 and pair jitter active. GameInput works on 5.02 (the flat run with release .6 had no GameInput hook
 only because the build was unknown).
+
+Gaps closed afterwards:
+
+- ff0b915: the temporal camera record. 5.02's leaf at 0x022D8610 (record, time, view) copies a
+  rebuilt view into a 0x180-byte record at view+0x4E0; the view rebuild still reads its valid
+  byte and previous-frame matrices. The mod installs the eye's previous record before the rebuild
+  (or clears the valid byte for a new lineage) and copies the rebuilt view into the eye's slot
+  afterwards. The leaf starts with a VEX instruction MinHook cannot relocate (V7 failed on it), so
+  the frame time comes from its four redirected direct calls.
+- 692cfae: the screen-shadow noise read through rsi (6-byte load); the stub takes the base
+  register.
+- e6fa831: 5.02 has no Wine gate in front of Streamline (the new cached Wine test at 0x02811AA0 is
+  read where a setting is compared with 12 or 13, presumably the Steam Deck presets); the log
+  says `bypass=not_needed`. The only remaining known gap.
+
+Address check after the gaps: 77/77 on 5.01 and 5.01c, 80/80 on 5.02 (with the four call sites).
+V8 (5.02, null HMD, FSR per eye) passed: four snapshot calls redirected, per-eye temporal history
+active for both eyes, GTAO and screen-shadow noise paired, clean eye images. V9 (5.01 regression,
+same DLL) passed with the record builder hooked as before.
 
 Open: headset check on 5.02 (HUD lock, cinema, FSR/DLSS per eye, shadows), 4.04 regression run,
 mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
