@@ -963,7 +963,11 @@ inline constexpr PerRemaster<CodeSite> kDecalUpdateTransform{
 
 // [FEATURE:REMASTER-SL-WINE-GATE] Streamline gate: call [GetProcAddress];
 // test rax,rax; jne +0x42 (the two bytes the bypass replaces, at +9);
-// cmp [rip+..],r13. Unknown on 5.02 (the Streamline loading was rebuilt).
+// cmp [rip+..],r13. 5.02 has no such gate: its Streamline setup (0x01B7ADF0)
+// creates the Streamline object without a Wine test. The cached Wine test it
+// added (0x02811AA0) is read where a setting is compared with 12 or 13
+// (presumably the Steam Deck presets), not in front of Streamline. Nothing to
+// bypass there; DLSS under Proton on 5.02 is still untested.
 inline constexpr uint8_t kStreamlineWineGate501Bytes[] = {
     0xFF, 0x15, 0x68, 0x3F, 0xE1, 0x00, 0x48, 0x85, 0xC0,
     0x75, 0x42, 0x4C, 0x39, 0x2D, 0x74, 0xF5, 0xCD, 0x03};
@@ -1387,7 +1391,7 @@ struct KnownGap {
     const char* name;
 };
 inline constexpr KnownGap kKnownGaps[] = {
-    // Streamline loading rebuilt; the Wine/Proton gate bypass stays off.
+    // No Wine gate in front of Streamline any more: the bypass is not needed.
     {game_build::Build::Remaster502, "StreamlineWineGate"},
 };
 

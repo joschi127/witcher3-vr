@@ -65460,6 +65460,8 @@ enum class RemasterSlWineBypass : int {
     OtherBuild = 2,
     BytesMismatch = 3,
     ProtectFailed = 4,
+    // 5.02 no longer skips Streamline under Wine: nothing to patch.
+    NoGate = 5,
 };
 std::atomic<int> g_remaster_sl_wine_bypass{
     static_cast<int>(RemasterSlWineBypass::Off)};
@@ -65508,6 +65510,10 @@ void install_remaster_streamline_wine_bypass() {
     }
     const auto site = addresses::at(build, addresses::kStreamlineWineGate);
     constexpr size_t kJumpOffset = addresses::kStreamlineWineGateJumpOffset;
+    if (site.rva == 0 && addresses::known_gap(build, "StreamlineWineGate")) {
+        g_remaster_sl_wine_bypass.store(static_cast<int>(RemasterSlWineBypass::NoGate));
+        return;
+    }
     g_remaster_sl_wine_gate_rva.store(site.rva + kJumpOffset);
     if (!addresses::site_matches(image, site)) {
         g_remaster_sl_wine_bypass.store(static_cast<int>(RemasterSlWineBypass::BytesMismatch));
@@ -65528,10 +65534,12 @@ void install_remaster_streamline_wine_bypass() {
 
 void log_remaster_streamline_wine_bypass() {
     static constexpr const char* kNames[] = {
-        "off", "patched", "other_build", "bytes_mismatch", "protect_failed"};
+        "off", "patched", "other_build", "bytes_mismatch", "protect_failed",
+        "not_needed"};
     const int result = g_remaster_sl_wine_bypass.load();
     log_line("Remaster Streamline Wine gate bypass=%s rva=0x%llX",
-        result >= 0 && result < 5 ? kNames[result] : "unknown",
+        result >= 0 && result < static_cast<int>(std::size(kNames))
+            ? kNames[result] : "unknown",
         static_cast<unsigned long long>(g_remaster_sl_wine_gate_rva.load()));
 }
 
