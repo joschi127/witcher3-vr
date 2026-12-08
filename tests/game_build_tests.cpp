@@ -206,10 +206,15 @@ int main() {
             }
             for (size_t i = 0; i < static_cast<size_t>(Function::Count); ++i) {
                 const auto function = static_cast<Function>(i);
+                if (addresses::known_gap(build, addresses::entry(function).name)) {
+                    require(addresses::rva(build, function) == 0 &&
+                            addresses::signature(build, function).size == 0,
+                        "a documented gap has neither address nor signature");
+                    continue;
+                }
                 require(addresses::rva(build, function) != 0 &&
-                        addresses::signature(build, function).size ==
-                            addresses::signature(Build::Remaster501, function).size,
-                    "every Remaster entry has an address and a full-length signature");
+                        addresses::signature(build, function).size >= 10,
+                    "every Remaster entry has an address and a signature");
             }
             for (size_t i = 0; i < static_cast<size_t>(addresses::Value::Count); ++i) {
                 require(addresses::value(build, static_cast<addresses::Value>(i)) != 0,
@@ -270,11 +275,21 @@ int main() {
                     addresses::at(build, addresses::kShadowCleanupCode).count ==
                         addresses::at(Build::Remaster501, addresses::kShadowCleanupCode).count,
                 "shadow site lists are complete");
-            require(addresses::at(build, addresses::kStreamlineWineGate).rva != 0 &&
-                    addresses::at(build, addresses::kStreamlineWineGate).bytes.bytes
-                        [addresses::kStreamlineWineGateJumpOffset] == 0x75,
+            require(addresses::known_gap(build, "StreamlineWineGate") ||
+                    (addresses::at(build, addresses::kStreamlineWineGate).rva != 0 &&
+                        addresses::at(build, addresses::kStreamlineWineGate).bytes.bytes
+                            [addresses::kStreamlineWineGateJumpOffset] == 0x75),
                 "the Streamline Wine gate bypass patches a jne");
         }
+        require(identify(kRemaster502.time_date_stamp, kRemaster502.size_of_image) ==
+                    Build::Remaster502 &&
+                is_remaster(Build::Remaster502) &&
+                std::strcmp(name(Build::Remaster502), "remaster-5.02") == 0,
+            "Remaster 5.02 is recognized");
+        require(addresses::known_gap(Build::Remaster502, "TemporalCameraBuild") &&
+                !addresses::known_gap(Build::Remaster501, "TemporalCameraBuild") &&
+                !addresses::known_gap(Build::Remaster502, "ViewRebuild"),
+            "known gaps are per build and per name");
         require(identify(kRemaster501c.time_date_stamp, kRemaster501c.size_of_image) ==
                     Build::Remaster501c &&
                 is_remaster(Build::Remaster501c) &&

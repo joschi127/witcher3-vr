@@ -45530,6 +45530,13 @@ void install_engine_temporal_camera_builder_hook() {
         : (module != nullptr
             ? module + kEngineTemporalCameraBuildRva
             : nullptr);
+    // Unknown on this build (5.02): engine_function_target already logged it,
+    // and the per-eye temporal camera records stay off.
+    if (remaster && target == nullptr &&
+        w3vr::engine_addresses::rva(running_game_build(),
+            w3vr::engine_addresses::Function::TemporalCameraBuild) == 0) {
+        return;
+    }
     const bool installed = target != nullptr &&
         MH_CreateHook(target,
             reinterpret_cast<void*>(&hook_engine_temporal_camera_build),
@@ -48103,18 +48110,17 @@ const char* resolve_remaster_fsr2_builtin_path(const uint8_t* dispatch) {
     const auto bytes = [build](const addresses::PerRemaster<addresses::Signature>& per) {
         return addresses::at(build, per);
     };
-    // cmp byte [rip+disp32], 0 at +0x15 (the last two signature bytes), then
-    // mov rdi,r8; mov r14,rdx; mov rbx,rcx and the branch at +0x25.
-    static constexpr uint8_t kAfterFlagTest[] = {
-        0x00, 0x49, 0x8B, 0xF8, 0x4C, 0x8B, 0xF2, 0x48, 0x8B, 0xD9};
+    // cmp byte [rip+disp32], 0 (the last two signature bytes), then the
+    // argument moves and the branch (5.01 at +0x25).
+    const addresses::Signature after_flag_test = bytes(addresses::kFsrAfterFlagTestBytes);
     const size_t flag_disp =
         addresses::signature(build, addresses::Function::FsrUpscaleDispatch).size;
-    if (!matches(dispatch + flag_disp + 4, addresses::sig(kAfterFlagTest))) {
+    if (!matches(dispatch + flag_disp + 4, after_flag_test)) {
         return "flag test";
     }
     const uint8_t* branch = at(addresses::Value::FsrBuiltinBranch);
     const addresses::Signature branch_bytes = bytes(addresses::kFsrBuiltinBranchBytes);
-    if (branch != dispatch + flag_disp + 4 + sizeof(kAfterFlagTest) ||
+    if (branch != dispatch + flag_disp + 4 + after_flag_test.size ||
         !matches(branch, branch_bytes)) {
         return "built-in branch";
     }
