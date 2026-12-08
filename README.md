@@ -35,6 +35,20 @@ as a runtime dependency.
 > Gameplay currently requires a mouse and keyboard or a gamepad. VR motion
 > controllers are not supported and are not currently planned at this time.
 
+## Supported game versions
+
+| Game version | Executable | Supported since | Status |
+| --- | --- | --- | --- |
+| Next-Gen 4.04 | 4.0.0.103190 | original mod | Supported, full feature set of the original mod |
+| Remastered 5.00b, 5.00c | | | Not supported (mod stays inactive) |
+| Remastered 5.01 | 5.0.0.1048522 | v0.9.8v2-remastered.1 | Experimental, tested in a headset ([status](#remastered-5x-status)) |
+| Remastered 5.01c | 5.0.0.1090142 | v0.9.8v2-remastered.7 | Experimental, same features as 5.01; headset test in [#36](https://github.com/joschi127/witcher3-vr/issues/36) |
+| Remastered 5.02 | 5.0.0.1145604 | v0.9.8v2-remastered.7 | Experimental, same features as 5.01; headset tests in [#36](https://github.com/joschi127/witcher3-vr/issues/36) (AMD) and [#35](https://github.com/joschi127/witcher3-vr/issues/35) (NVIDIA) |
+| Newer patches | | | Not supported yet: the mod detects them and stays inactive |
+
+The executable version is shown in the properties of `bin\x64_dx12\witcher3.exe` (Details tab).
+Turn off automatic game updates (GOG Galaxy, Heroic, Steam) to stay on a supported version.
+
 ## Remastered (5.x) status
 
 Remastered support is experimental. It supports patches 5.01, 5.01c and 5.02 and is developed and
