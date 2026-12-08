@@ -193,6 +193,97 @@ int main() {
                     "5.01 fade call reaches the fill-rect helper");
             }
         }
+        // Every Remaster column: complete, and the call bytes it checks reach
+        // the functions of the same column.
+        for (const Build build : addresses::kRemasterColumnBuilds) {
+            require(is_remaster(build), "every column belongs to a Remaster build");
+            const auto checks = addresses::code_checks(build);
+            require(checks.count > 0 && checks.count < addresses::kMaxCodeChecks,
+                "the code check list fits");
+            for (size_t i = 0; i < checks.count; ++i) {
+                require(checks.checks[i].rva != 0 && checks.checks[i].bytes.size != 0,
+                    "every code check has an address and bytes");
+            }
+            for (size_t i = 0; i < static_cast<size_t>(Function::Count); ++i) {
+                const auto function = static_cast<Function>(i);
+                require(addresses::rva(build, function) != 0 &&
+                        addresses::signature(build, function).size ==
+                            addresses::signature(Build::Remaster501, function).size,
+                    "every Remaster entry has an address and a full-length signature");
+            }
+            for (size_t i = 0; i < static_cast<size_t>(addresses::Value::Count); ++i) {
+                require(addresses::value(build, static_cast<addresses::Value>(i)) != 0,
+                    "every Remaster value is known");
+            }
+            // call rel32 at |call_rva| (bytes |call|, ending with or being the call).
+            const auto call_target = [](addresses::Signature call, uintptr_t call_end) {
+                if (call.size < 5 || call.bytes[call.size - 5] != 0xE8) {
+                    return uintptr_t{};
+                }
+                int32_t rel{};
+                std::memcpy(&rel, call.bytes + call.size - 4, sizeof(rel));
+                return static_cast<uintptr_t>(static_cast<int64_t>(call_end) + rel);
+            };
+            const auto value = [build](addresses::Value which) {
+                return addresses::value(build, which);
+            };
+            require(call_target(addresses::at(build, addresses::kRenderSceneFactoryCallBytes),
+                        value(addresses::Value::RenderSceneFactoryReturn)) ==
+                    addresses::rva(build, Function::FrameDataFactory),
+                "RenderSceneSetup factory call reaches the frame factory");
+            require(call_target(
+                        addresses::at(build, addresses::kAnimatedComponentFrustumCallBytes),
+                        value(addresses::Value::AnimatedComponentVisibilityReturn)) ==
+                    addresses::rva(build, Function::FrustumAabbTest),
+                "visibility call reaches the frustum test");
+            require(call_target(addresses::at(build, addresses::kGuiFadeFillCallBytes),
+                        value(addresses::Value::GuiFadeFillReturn)) ==
+                        addresses::rva(build, Function::GuiFillRect) &&
+                    call_target(addresses::at(build, addresses::kFadeObjectFillCallBytes),
+                        value(addresses::Value::FadeObjectFillReturn)) ==
+                        addresses::rva(build, Function::GuiFillRect),
+                "fade calls reach the fill-rect helper");
+            require(call_target(addresses::at(build, addresses::kAsyncAnimTickFrustumCallBytes),
+                        addresses::at(build, addresses::kAsyncAnimTickFrustumReturnRva)) ==
+                    addresses::at(build, addresses::kFrustumFromMatrixRva),
+                "async tick call reaches FrustumFromMatrix");
+            const auto current = addresses::at(build, addresses::kTemporalJitterCurrentSiteBytes);
+            const auto previous =
+                addresses::at(build, addresses::kTemporalJitterPreviousSiteBytes);
+            const uintptr_t current_site =
+                addresses::at(build, addresses::kTemporalJitterCurrentSiteRva);
+            const uintptr_t previous_site =
+                addresses::at(build, addresses::kTemporalJitterPreviousSiteRva);
+            require(addresses::at(build, addresses::kTemporalJitterCurrentCallRva) ==
+                        current_site + current.size - 5 &&
+                    addresses::at(build, addresses::kTemporalJitterPreviousCallRva) ==
+                        previous_site + previous.size - 5 &&
+                    call_target(current, current_site + current.size) ==
+                        addresses::at(build, addresses::kTemporalJitterGeneratorRva) &&
+                    call_target(previous, previous_site + previous.size) ==
+                        addresses::at(build, addresses::kTemporalJitterGeneratorRva),
+                "jitter calls reach the jitter generator");
+            require(addresses::at(build, addresses::kShadowFitCode).count ==
+                        addresses::at(Build::Remaster501, addresses::kShadowFitCode).count &&
+                    addresses::at(build, addresses::kShadowRenderCode).count ==
+                        addresses::at(Build::Remaster501, addresses::kShadowRenderCode).count &&
+                    addresses::at(build, addresses::kShadowCleanupCode).count ==
+                        addresses::at(Build::Remaster501, addresses::kShadowCleanupCode).count,
+                "shadow site lists are complete");
+            require(addresses::at(build, addresses::kStreamlineWineGate).rva != 0 &&
+                    addresses::at(build, addresses::kStreamlineWineGate).bytes.bytes
+                        [addresses::kStreamlineWineGateJumpOffset] == 0x75,
+                "the Streamline Wine gate bypass patches a jne");
+        }
+        require(identify(kRemaster501c.time_date_stamp, kRemaster501c.size_of_image) ==
+                    Build::Remaster501c &&
+                is_remaster(Build::Remaster501c) &&
+                std::strcmp(name(Build::Remaster501c), "remaster-5.01c") == 0,
+            "Remaster 5.01c is recognized");
+        require(addresses::rva(Build::Remaster501c, Function::IsAnyMenu) != 0 &&
+                addresses::rva(Build::Remaster501c, Function::IsAnyMenu) !=
+                    addresses::rva(Build::Remaster501, Function::IsAnyMenu),
+            "5.01c has its own address column");
         require(addresses::rva(Build::Unknown, Function::IsAnyMenu) == 0,
             "no engine addresses on unknown builds");
         require(addresses::signature(Build::NextGen404, Function::IsAnyMenu).size == 0,

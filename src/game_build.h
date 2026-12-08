@@ -11,7 +11,8 @@ namespace w3vr::game_build {
 enum class Build {
     Unknown,
     NextGen404,   // Next-Gen 4.04 (file version 4.0.0.103190)
-    Remaster501,  // Remaster 5.01 (file version 5.0.0.1048522), not yet supported
+    Remaster501,  // Remaster 5.01 (file version 5.0.0.1048522)
+    Remaster501c, // Remaster 5.01c PC hotfix (file version 5.0.0.1090142)
 };
 
 struct PeIdentity {
@@ -21,6 +22,7 @@ struct PeIdentity {
 
 inline constexpr PeIdentity kNextGen404{0x664FB0DCu, 0x0612E000u};
 inline constexpr PeIdentity kRemaster501{0x6AC555A3u, 0x06402000u};
+inline constexpr PeIdentity kRemaster501c{0x6ADFBD7Au, 0x06400000u};
 
 constexpr bool matches(const PeIdentity& identity,
     uint32_t time_date_stamp, uint32_t size_of_image) {
@@ -35,6 +37,9 @@ constexpr Build identify(uint32_t time_date_stamp, uint32_t size_of_image) {
     if (matches(kRemaster501, time_date_stamp, size_of_image)) {
         return Build::Remaster501;
     }
+    if (matches(kRemaster501c, time_date_stamp, size_of_image)) {
+        return Build::Remaster501c;
+    }
     return Build::Unknown;
 }
 
@@ -42,12 +47,11 @@ constexpr bool engine_hooks_supported(Build build) {
     return build == Build::NextGen404;
 }
 
-// True for every recognized Remaster (5.x) build. Code that only reads INI
-// switches, or that takes its addresses from engine_addresses (0 = unknown on
-// that build, the hook stays off), gates on this. Code that still uses fixed
-// 5.01 addresses compares with Build::Remaster501 instead.
+// True for every recognized Remaster (5.x) build. Every Remaster build has its
+// own column in engine_addresses (0 = unknown on that build, the code that
+// needs it stays off).
 constexpr bool is_remaster(Build build) {
-    return build == Build::Remaster501;
+    return build == Build::Remaster501 || build == Build::Remaster501c;
 }
 
 constexpr const char* name(Build build) {
@@ -56,6 +60,8 @@ constexpr const char* name(Build build) {
         return "next-gen-4.04";
     case Build::Remaster501:
         return "remaster-5.01";
+    case Build::Remaster501c:
+        return "remaster-5.01c";
     case Build::Unknown:
         break;
     }

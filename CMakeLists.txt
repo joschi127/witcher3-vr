@@ -269,6 +269,12 @@ if(BUILD_TESTING)
         COMMAND w3vr_game_build_tests
     )
 
+    # Checks the address tables against a game exe (not a test: needs the file).
+    add_executable(w3vr_address_check
+        tools/address_check/w3vr_address_check.cpp
+    )
+    target_include_directories(w3vr_address_check PRIVATE src)
+
     add_executable(w3vr_shader_fingerprints_tests
         tests/shader_fingerprints_tests.cpp
     )
