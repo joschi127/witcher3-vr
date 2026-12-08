@@ -1228,3 +1228,22 @@ logging; null driver check in the smoke test). Install test from the release zip
 5.01 Continue passed (stereo, 482 HUD composites). 4.04 not run (no 4.04 code changed).
 Headset check (Pico 4 over Virtual Desktop, AMD, FSR per eye, the user's playthrough): HUD stays
 locked, everything else as in .5.
+
+## 2026-12-08: game version 5.01c (#34)
+
+5.01c (PC hotfix, `witcher3.exe` 5.0.0.1090142) gets its own build identity
+(`Build::Remaster501c`) and a second Remaster column in `src/engine_addresses.h`; every 5.01
+address, value, signature and code-site probe has a 5.01c counterpart (39153ff, prepared by
+9c6f8f7 and 90e60dd). The addresses were mapped by whole-function matching with relocations masked
+and each changed function diffed by hand; the differences are relocations, shifted TLS and jump-table
+offsets, nothing in the hooked logic. `w3vr_address_check <witcher3.exe>` (new tool target) runs
+every code check of the identified build against an exe on disk: 76/76 on 5.01 and on 5.01c.
+
+Headless runs with the SteamVR null driver and the same DLL (39153ff), Continue script:
+5.01c passed (stereo, 14/14 captures, gameplay reached), 5.01 regression passed. Both logs show the
+same verified functions and installed hooks. The shader inventories of both runs are identical
+(328 hashes), so 5.01c shares the 5.01 fingerprints. Launcher: edition detection reads the exe's
+major version, so 5.01c counts as Remastered without changes. 4.04 not run (only the Remaster
+build checks changed from `== Remaster501` to `is_remaster()`).
+
+Open: headset check on 5.01c; 5.02.

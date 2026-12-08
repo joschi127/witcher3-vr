@@ -224,7 +224,9 @@ at specific version" (for example 5.01), Steam the matching branch and "Only upd
 launch it". The build guard only knows the builds in `src/game_build.h`; after a silent update the
 mod stays inactive, which looks like a mod bug, and test results are only comparable with the same
 build on every machine. Install a new patch deliberately, together with checking or adding its
-addresses in `src/engine_addresses.h`.
+addresses in `src/engine_addresses.h` (one column per Remaster build). The `w3vr_address_check`
+build target checks every address and code-site signature of the identified build against a
+`witcher3.exe` on disk, without starting the game: `w3vr_address_check <path\to\witcher3.exe>`.
 
 Turn off the game's cross-progression on development and test machines: `[Gameplay]
 CrossProgression=false` in `dx12user.settings` (also in the game's gameplay options). Check it before
