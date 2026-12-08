@@ -49,11 +49,48 @@ struct Signature {
     size_t size;
 };
 
+template <size_t N>
+constexpr Signature sig(const uint8_t (&bytes)[N]) {
+    return Signature{bytes, N};
+}
+
+// Remaster (5.x) builds with their own column of addresses and code bytes, in
+// column order. A value of 0 (or an empty signature) in a column means
+// "unknown on that build": the code that needs it stays off there.
+inline constexpr game_build::Build kRemasterColumnBuilds[] = {
+    game_build::Build::Remaster501,
+};
+inline constexpr size_t kRemasterColumns =
+    sizeof(kRemasterColumnBuilds) / sizeof(kRemasterColumnBuilds[0]);
+
+// Column of |build|, or kRemasterColumns when it has none.
+constexpr size_t remaster_column(game_build::Build build) {
+    for (size_t i = 0; i < kRemasterColumns; ++i) {
+        if (kRemasterColumnBuilds[i] == build) {
+            return i;
+        }
+    }
+    return kRemasterColumns;
+}
+
+// One value per Remaster column.
+template <typename T>
+struct PerRemaster {
+    T column[kRemasterColumns];
+};
+
+// The value of |build|'s column, or T{} (0, empty) for builds without one.
+template <typename T>
+constexpr T at(game_build::Build build, const PerRemaster<T>& values) {
+    const size_t column = remaster_column(build);
+    return column < kRemasterColumns ? values.column[column] : T{};
+}
+
 struct Entry {
     const char* name;
     uintptr_t next_gen_404;
-    uintptr_t remaster_501;
-    Signature remaster_501_signature;
+    PerRemaster<uintptr_t> remaster;
+    PerRemaster<Signature> remaster_signature;
 };
 
 // Whole function: forwards to a GUI-manager virtual (+0x1E0) and stores the
@@ -162,9 +199,13 @@ inline constexpr uint8_t kParallelFlushCommands501Bytes[] = {
 // (mov rcx,[rdi+0x1D0]; vmovaps xmm6,xmm0; mov rax,[rcx]; call [rax+0x18]).
 inline constexpr uint8_t kRenderSceneFactoryCall501Bytes[] = {
     0xE8, 0x9E, 0x2E, 0x04, 0x00};
+inline constexpr PerRemaster<Signature> kRenderSceneFactoryCallBytes{
+    {sig(kRenderSceneFactoryCall501Bytes)}};
 inline constexpr uint8_t kRenderSceneFenceWaitCall501Bytes[] = {
     0x48, 0x8B, 0x8F, 0xD0, 0x01, 0x00, 0x00, 0xC5, 0xF8, 0x28, 0xF0, 0x48,
     0x8B, 0x01, 0xFF, 0x50, 0x18};
+inline constexpr PerRemaster<Signature> kRenderSceneFenceWaitCallBytes{
+    {sig(kRenderSceneFenceWaitCall501Bytes)}};
 
 // DLSS SR on 5.01 (Streamline 2). Leading bytes, unique in the exe at these lengths.
 inline constexpr uint8_t kDlssConstantsBuilder501Bytes[] = {
@@ -203,24 +244,35 @@ inline constexpr uint8_t kDlssMipBias501Bytes[] = {
 // the pixel in y) and the two eyes jitter differently. Generator entry:
 // mov [rsp+8],rcx; push rbx; push rdi; push r14; sub rsp,0x70; xor ebx,ebx;
 // lea r14,[rdx+4].
-inline constexpr uintptr_t kTemporalJitterGenerator501Rva = 0x01C0A9B0;
+inline constexpr PerRemaster<uintptr_t> kTemporalJitterGeneratorRva{
+    {0x01C0A9B0}};
 inline constexpr uint8_t kTemporalJitterGenerator501Bytes[] = {
     0x48, 0x89, 0x4C, 0x24, 0x08, 0x53, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC,
     0x70, 0x33, 0xDB, 0x4C, 0x8D, 0x72, 0x04};
+inline constexpr PerRemaster<Signature> kTemporalJitterGeneratorBytes{
+    {sig(kTemporalJitterGenerator501Bytes)}};
 // The current-jitter call, from its counter load: mov eax,[rsi+0x7F0];
 // lea rdx,[rsp+0x50]; mov r9,r14; mov [rsp+0x20],eax; call rel32.
-inline constexpr uintptr_t kTemporalJitterCurrentSite501Rva = 0x01C1B754;
-inline constexpr uintptr_t kTemporalJitterCurrentCall501Rva = 0x01C1B766;
+inline constexpr PerRemaster<uintptr_t> kTemporalJitterCurrentSiteRva{
+    {0x01C1B754}};
+inline constexpr PerRemaster<uintptr_t> kTemporalJitterCurrentCallRva{
+    {0x01C1B766}};
 inline constexpr uint8_t kTemporalJitterCurrentSite501Bytes[] = {
     0x8B, 0x86, 0xF0, 0x07, 0x00, 0x00, 0x48, 0x8D, 0x54, 0x24, 0x50, 0x4D,
     0x8B, 0xCE, 0x89, 0x44, 0x24, 0x20, 0xE8, 0x45, 0xF2, 0xFE, 0xFF};
+inline constexpr PerRemaster<Signature> kTemporalJitterCurrentSiteBytes{
+    {sig(kTemporalJitterCurrentSite501Bytes)}};
 // The previous-jitter call: mov eax,[rsi+0x7F0]; mov r9,r14; dec eax;
 // mov [rsp+0x20],eax; mov r8d,[r8+0x74]; call rel32.
-inline constexpr uintptr_t kTemporalJitterPreviousSite501Rva = 0x01C1B773;
-inline constexpr uintptr_t kTemporalJitterPreviousCall501Rva = 0x01C1B786;
+inline constexpr PerRemaster<uintptr_t> kTemporalJitterPreviousSiteRva{
+    {0x01C1B773}};
+inline constexpr PerRemaster<uintptr_t> kTemporalJitterPreviousCallRva{
+    {0x01C1B786}};
 inline constexpr uint8_t kTemporalJitterPreviousSite501Bytes[] = {
     0x8B, 0x86, 0xF0, 0x07, 0x00, 0x00, 0x4D, 0x8B, 0xCE, 0xFF, 0xC8, 0x89,
     0x44, 0x24, 0x20, 0x45, 0x8B, 0x40, 0x74, 0xE8, 0x25, 0xF2, 0xFE, 0xFF};
+inline constexpr PerRemaster<Signature> kTemporalJitterPreviousSiteBytes{
+    {sig(kTemporalJitterPreviousSite501Bytes)}};
 
 // [FIX:REMASTER-PAIR-NOISE 1/4] 5.01 only. The builder copies the render
 // counter to frame_data +0xC40. GTAO (0x01D19810) uses it & 63 as its noise
@@ -229,18 +281,26 @@ inline constexpr uint8_t kTemporalJitterPreviousSite501Bytes[] = {
 // history sees only every other index. Each site is one 7-byte load from
 // r14 = frame_data, which the mod replaces with a call into a stub.
 // GTAO: mov ecx,[r14+0xBE0]; mov edx,[r14+0xC40] (site); mov [rip+..],eax.
-inline constexpr uintptr_t kGtaoNoiseReadContext501Rva = 0x01D1A0A6;
-inline constexpr uintptr_t kGtaoNoiseRead501Rva = 0x01D1A0AD;
+inline constexpr PerRemaster<uintptr_t> kGtaoNoiseReadContextRva{
+    {0x01D1A0A6}};
+inline constexpr PerRemaster<uintptr_t> kGtaoNoiseReadRva{
+    {0x01D1A0AD}};
 inline constexpr uint8_t kGtaoNoiseReadContext501Bytes[] = {
     0x41, 0x8B, 0x8E, 0xE0, 0x0B, 0x00, 0x00, 0x41, 0x8B, 0x96, 0x40, 0x0C,
     0x00, 0x00, 0x89, 0x05};
+inline constexpr PerRemaster<Signature> kGtaoNoiseReadContextBytes{
+    {sig(kGtaoNoiseReadContext501Bytes)}};
 // Screen shadows: jne +0x0C; mov eax,[r14+0xC40] (site); mov [rbp-0x60],eax;
 // jmp +3.
-inline constexpr uintptr_t kScreenShadowNoiseReadContext501Rva = 0x01C6D1A8;
-inline constexpr uintptr_t kScreenShadowNoiseRead501Rva = 0x01C6D1AA;
+inline constexpr PerRemaster<uintptr_t> kScreenShadowNoiseReadContextRva{
+    {0x01C6D1A8}};
+inline constexpr PerRemaster<uintptr_t> kScreenShadowNoiseReadRva{
+    {0x01C6D1AA}};
 inline constexpr uint8_t kScreenShadowNoiseReadContext501Bytes[] = {
     0x75, 0x0C, 0x41, 0x8B, 0x86, 0x40, 0x0C, 0x00, 0x00, 0x89, 0x45, 0xA0,
     0xEB, 0x03};
+inline constexpr PerRemaster<Signature> kScreenShadowNoiseReadContextBytes{
+    {sig(kScreenShadowNoiseReadContext501Bytes)}};
 inline constexpr size_t kFrameNoiseReadBytes = 7;
 
 // [FEATURE:REMASTER-FSR-PER-EYE 1/7] 5.01 FSR upscale dispatch, the only
@@ -272,31 +332,47 @@ inline constexpr uint8_t kFsrUpscaleDispatch501Bytes[] = {
 inline constexpr uint8_t kFsrBuiltinBranch501Bytes[] = {
     0x74, 0x20, 0x8B, 0x85, 0xE0, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x49, 0x08,
     0x89, 0x44, 0x24, 0x20, 0xE8};
+inline constexpr PerRemaster<Signature> kFsrBuiltinBranchBytes{
+    {sig(kFsrBuiltinBranch501Bytes)}};
 inline constexpr uint8_t kFsr2BuiltinDispatch501Bytes[] = {
     0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41,
     0x56, 0x41, 0x57, 0x48, 0x8D, 0x6C, 0x24, 0x88};
+inline constexpr PerRemaster<Signature> kFsr2BuiltinDispatchBytes{
+    {sig(kFsr2BuiltinDispatch501Bytes)}};
 // movzx eax,byte [rcx+0x14] ... mov r15,rcx; mov byte [rcx+0x14],0
 inline constexpr uint8_t kFsr2DispatchReset501Bytes[] = {
     0x0F, 0xB6, 0x41, 0x14, 0x33, 0xDB, 0x88, 0x85, 0xD8, 0x00, 0x00, 0x00,
     0x48, 0x8B, 0xFA, 0x49, 0x63, 0xC1, 0x4C, 0x8B, 0xF9, 0xC6, 0x41, 0x14,
     0x00};
+inline constexpr PerRemaster<Signature> kFsr2DispatchResetBytes{
+    {sig(kFsr2DispatchReset501Bytes)}};
 // mov eax,[r15+0x10]; and eax,1; ...; mov r9,[r8+rcx*8+0x300] (LockStatus)
 inline constexpr uint8_t kFsr2DispatchParity501Bytes[] = {
     0x41, 0x8B, 0x47, 0x10, 0x83, 0xE0, 0x01, 0x89, 0x55, 0x80, 0x8B, 0xC8,
     0x83, 0xF0, 0x01, 0x4D, 0x8B, 0x8C, 0xC8, 0x00, 0x03, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kFsr2DispatchParityBytes{
+    {sig(kFsr2DispatchParity501Bytes)}};
 // mov rax,[r8+rcx*8+0x310] (InternalUpscaled)
 inline constexpr uint8_t kFsr2DispatchUpscaled501Bytes[] = {
     0x49, 0x8B, 0x84, 0xC8, 0x10, 0x03, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kFsr2DispatchUpscaledBytes{
+    {sig(kFsr2DispatchUpscaled501Bytes)}};
 // mov rax,[r8+0x328] (LumaHistory)
 inline constexpr uint8_t kFsr2DispatchLuma501Bytes[] = {
     0x49, 0x8B, 0x80, 0x28, 0x03, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kFsr2DispatchLumaBytes{
+    {sig(kFsr2DispatchLuma501Bytes)}};
 // test r8b,r8b; je; mov [r15+0x3C],ebx; jmp; inc dword [r15+0x3C]
 inline constexpr uint8_t kFsr2DispatchFrameIndex501Bytes[] = {
     0x45, 0x84, 0xC0, 0x74, 0x06, 0x41, 0x89, 0x5F, 0x3C, 0xEB, 0x04, 0x41,
     0xFF, 0x47, 0x3C};
+inline constexpr PerRemaster<Signature> kFsr2DispatchFrameIndexBytes{
+    {sig(kFsr2DispatchFrameIndex501Bytes)}};
 // inc eax; and eax,0xF; mov [r15+0x10],eax
 inline constexpr uint8_t kFsr2DispatchCounter501Bytes[] = {
     0xFF, 0xC0, 0x83, 0xE0, 0x0F, 0x41, 0x89, 0x47, 0x10};
+inline constexpr PerRemaster<Signature> kFsr2DispatchCounterBytes{
+    {sig(kFsr2DispatchCounter501Bytes)}};
 // CRenderTarget (0x50 bytes, vtable 0x036EBA80): +8 the GpuApi texture id,
 // +0xC/+0x10 size, +0x14 type, +0x18 format. Vtable slot 1 releases the
 // texture and clears +8; slot 2 creates it from the object's description and
@@ -304,12 +380,18 @@ inline constexpr uint8_t kFsr2DispatchCounter501Bytes[] = {
 inline constexpr uint8_t kRenderTargetRelease501Bytes[] = {
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x41, 0x08, 0x48, 0x8D, 0x59,
     0x08, 0x85, 0xC0, 0x74};
+inline constexpr PerRemaster<Signature> kRenderTargetReleaseBytes{
+    {sig(kRenderTargetRelease501Bytes)}};
 inline constexpr uint8_t kRenderTargetCreate501Bytes[] = {
     0x40, 0x55, 0x53, 0x41, 0x55, 0x41, 0x56, 0x48, 0x8D, 0xAC, 0x24, 0x78,
     0xFF, 0xFF, 0xFF, 0x48};
+inline constexpr PerRemaster<Signature> kRenderTargetCreateBytes{
+    {sig(kRenderTargetCreate501Bytes)}};
 // cmp dword [r13+0x14],9; lea rcx,[r13+8]; mov [rcx],r14d
 inline constexpr uint8_t kRenderTargetIdStore501Bytes[] = {
     0x41, 0x83, 0x7D, 0x14, 0x09, 0x49, 0x8D, 0x4D, 0x08, 0x44, 0x89, 0x31};
+inline constexpr PerRemaster<Signature> kRenderTargetIdStoreBytes{
+    {sig(kRenderTargetIdStore501Bytes)}};
 
 // [FIX:HUD-FADE-FILL] Fill-rect helper of the GUI pass (5.01 only): two
 // vertex-coloured triangles with the render state at 0x05C78BF0. Its only
@@ -324,10 +406,16 @@ inline constexpr uint8_t kGuiFillRect501Bytes[] = {
 // call instructions that end at the two return addresses.
 inline constexpr uint8_t kGuiFadeAmountTest501Bytes[] = {
     0xC5, 0xF8, 0x2F, 0x47, 0x48, 0x0F, 0x83};
+inline constexpr PerRemaster<Signature> kGuiFadeAmountTestBytes{
+    {sig(kGuiFadeAmountTest501Bytes)}};
 inline constexpr uint8_t kGuiFadeFillCall501Bytes[] = {
     0xE8, 0x5D, 0x28, 0x07, 0x00};
+inline constexpr PerRemaster<Signature> kGuiFadeFillCallBytes{
+    {sig(kGuiFadeFillCall501Bytes)}};
 inline constexpr uint8_t kFadeObjectFillCall501Bytes[] = {
     0xE8, 0x33, 0xDE, 0x08, 0x00};
+inline constexpr PerRemaster<Signature> kFadeObjectFillCallBytes{
+    {sig(kFadeObjectFillCall501Bytes)}};
 
 // [FIX:REMASTER-ANIMATED-VISIBILITY 1/8] Frustum AABB test (frustum, world
 // box {min at +0, max at +0x10}). Both builds return al = 1 when the box is
@@ -348,9 +436,13 @@ inline constexpr uint8_t kFrustumAabbTest501Bytes[] = {
 // branches on).
 inline constexpr uint8_t kAnimatedComponentFrustumCall501Bytes[] = {
     0xE8, 0x20, 0x38, 0x56, 0xFE};
+inline constexpr PerRemaster<Signature> kAnimatedComponentFrustumCallBytes{
+    {sig(kAnimatedComponentFrustumCall501Bytes)}};
 inline constexpr uint8_t kAnimatedComponentFrustumStore501Bytes[] = {
     0x49, 0x8D, 0x8F, 0x50, 0x0F, 0x00, 0x00, 0x41, 0x88, 0x87, 0x74, 0x0F,
     0x00, 0x00};
+inline constexpr PerRemaster<Signature> kAnimatedComponentFrustumStoreBytes{
+    {sig(kAnimatedComponentFrustumStore501Bytes)}};
 
 // [FIX:REMASTER-ASYNC-ANIM-TICK-VISIBILITY 1/5] 5.01 only. The async
 // animation tick (CAsyncAnimTickManager, tick 0x14265D900) skips every
@@ -361,22 +453,31 @@ inline constexpr uint8_t kAnimatedComponentFrustumStore501Bytes[] = {
 // manager+0x40. The frustum's structure-of-arrays planes (8 lanes, 6 used):
 // nx +0x60, ny +0x80, nz +0xA0, d +0xC0, |nx| +0xE0, |ny| +0x100, |nz| +0x120;
 // the array-of-planes copy at +0x00..+0x5F is not read by the tick.
-inline constexpr uintptr_t kFrustumFromMatrix501Rva = 0x026EE940;
+inline constexpr PerRemaster<uintptr_t> kFrustumFromMatrixRva{
+    {0x026EE940}};
 // mov rax,rsp; sub rsp,0x118 (the next instruction is RIP-relative).
 inline constexpr uint8_t kFrustumFromMatrix501Bytes[] = {
     0x48, 0x8B, 0xC4, 0x48, 0x81, 0xEC, 0x18, 0x01, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kFrustumFromMatrixBytes{
+    {sig(kFrustumFromMatrix501Bytes)}};
 // The sync step's call of FrustumFromMatrix (call rel32 ending at the return
 // address) and the copy loop setup after it: lea rax,[r13+0x40]; mov edx,2.
-inline constexpr uintptr_t kAsyncAnimTickFrustumReturn501Rva = 0x0265E9E9;
+inline constexpr PerRemaster<uintptr_t> kAsyncAnimTickFrustumReturnRva{
+    {0x0265E9E9}};
 inline constexpr uint8_t kAsyncAnimTickFrustumCall501Bytes[] = {
     0xE8, 0x57, 0xFF, 0x08, 0x00};
+inline constexpr PerRemaster<Signature> kAsyncAnimTickFrustumCallBytes{
+    {sig(kAsyncAnimTickFrustumCall501Bytes)}};
 inline constexpr uint8_t kAsyncAnimTickFrustumCopy501Bytes[] = {
     0x49, 0x8D, 0x45, 0x40, 0xBA, 0x02, 0x00, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kAsyncAnimTickFrustumCopyBytes{
+    {sig(kAsyncAnimTickFrustumCopy501Bytes)}};
 // The tick's inline plane test, from the nx multiply to the skip: the
 // manager+0xA0..+0x160 operands pin the plane layout above, and the box is
 // outside when any of the 6 lanes of n.c + d + |n|.e is negative
 // (vcmpltps; vmovmskps; test al,0x3F; jne skip).
-inline constexpr uintptr_t kAsyncAnimTickCull501Rva = 0x0265DA49;
+inline constexpr PerRemaster<uintptr_t> kAsyncAnimTickCullRva{
+    {0x0265DA49}};
 inline constexpr uint8_t kAsyncAnimTickCull501Bytes[] = {
     0xC5, 0xFC, 0x59, 0x8F, 0xA0, 0x00, 0x00, 0x00, 0xC5, 0xF4, 0x58, 0x9F,
     0x00, 0x01, 0x00, 0x00, 0xC4, 0xE3, 0x7D, 0x04, 0xD5, 0x55, 0xC5, 0xEC,
@@ -389,59 +490,259 @@ inline constexpr uint8_t kAsyncAnimTickCull501Bytes[] = {
     0x58, 0xE2, 0xC5, 0xDC, 0x58, 0xD1, 0xC5, 0xD4, 0x58, 0xDA, 0xC4, 0xC1,
     0x64, 0xC2, 0xC4, 0x11, 0xC5, 0xFC, 0x50, 0xC0, 0xA8, 0x3F, 0x0F, 0x85,
     0x18, 0x01, 0x00, 0x00};
+inline constexpr PerRemaster<Signature> kAsyncAnimTickCullBytes{
+    {sig(kAsyncAnimTickCull501Bytes)}};
+
+// Code at a fixed site: its RVA and the bytes expected there.
+struct CodeSite {
+    uintptr_t rva;
+    Signature bytes;
+};
+// Several sites checked together; the first is the hooked function.
+struct CodeSites {
+    const CodeSite* sites;
+    size_t count;
+};
+template <size_t N>
+constexpr CodeSites sites(const CodeSite (&list)[N]) {
+    return CodeSites{list, N};
+}
+
+// [PERF:CPU-MEASUREMENT 2/5] REDengine's job wait (5.01 0x141D53740): spins
+// with pause backoff, then SwitchToThread, then sleeps 1 ms, until the job
+// counter at (*handle)+0x10 reaches zero. The staged-object wait (5.01
+// 0x141BF9770) spins with pause until [obj+0x40] passes the requested stage,
+// running the next stage itself when it wins [obj+0x100]; the command-buffer
+// state poll (5.01 0x141C69AE0) reads "EXEC"/"REST". Prologues only.
+inline constexpr uint8_t kEngineJobWait501Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30};
+inline constexpr uint8_t kEngineStageWait501Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30};
+inline constexpr uint8_t kEngineCommandPoll501Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,
+    0x48, 0x83, 0xEC, 0x20};
+inline constexpr PerRemaster<CodeSite> kEngineJobWait{
+    {{0x01D53740, sig(kEngineJobWait501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kEngineStageWait{
+    {{0x01BF9770, sig(kEngineStageWait501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kEngineCommandPoll{
+    {{0x01C69AE0, sig(kEngineCommandPoll501Bytes)}}};
+
+// [FEATURE:REMASTER-SHADOW-PAIR-REUSE] Code the sun-shadow pair reuse depends
+// on (layout described at kShadowCollectorFrameOffset in dxgi_proxy.cpp).
+// Fit and cull (collector): the prologue through lea rbx,[rcx+0x100] (the
+// set); after the fit, set+0 = collector, the frame+0xF5E4 and set+0x8 count
+// tests and the copy of the caster frusta to [collector+0x4EE8]+0x1C0 with the
+// count at +0x6C0. The fit (5.01 0x141CD7500) toggles the parity byte
+// set+0x4CA0.
+inline constexpr uint8_t kShadowFitPrologue501Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89,
+    0x7C, 0x24, 0x18, 0x4C, 0x89, 0x74, 0x24, 0x20, 0x55, 0x48, 0x81, 0xEC,
+    0x60, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0x83, 0xE5,
+    0xE0, 0x48, 0x8B, 0x51, 0x10, 0x48, 0x8D, 0x99, 0x00, 0x01, 0x00, 0x00};
+inline constexpr uint8_t kShadowFitStore501Bytes[] = {
+    0x48, 0x89, 0x3B, 0x48, 0x8B, 0x47, 0x10, 0x44, 0x38, 0xB0, 0xE4, 0xF5,
+    0x00, 0x00, 0x0F, 0x84, 0x26, 0x02, 0x00, 0x00, 0x0F, 0xB7, 0x87, 0x08,
+    0x01, 0x00, 0x00, 0x66, 0x85, 0xC0, 0x0F, 0x84, 0x16, 0x02, 0x00, 0x00,
+    0x4C, 0x8B, 0x8F, 0xE8, 0x4E, 0x00, 0x00, 0x4D, 0x85, 0xC9, 0x0F, 0x84,
+    0xD2, 0x00, 0x00, 0x00, 0x41, 0x89, 0x81, 0xC0, 0x06, 0x00, 0x00};
+inline constexpr uint8_t kShadowFitFrusta501Bytes[] = {
+    0x49, 0x8D, 0x81, 0xC0, 0x01, 0x00, 0x00};
+inline constexpr uint8_t kShadowFitParity501Bytes[] = {
+    0x41, 0x2A, 0x87, 0xA0, 0x4C, 0x00, 0x00};
+inline constexpr CodeSite kShadowFitCode501[] = {
+    {0x01BF39B0, sig(kShadowFitPrologue501Bytes)},
+    {0x01BF3A74, sig(kShadowFitStore501Bytes)},
+    {0x01BF3AC0, sig(kShadowFitFrusta501Bytes)},
+    {0x01CD8531, sig(kShadowFitParity501Bytes)},
+};
+// Cascade depth passes (renderer, frame, set, smap): the prologue; the loads
+// of frame+0xF5E4 and the set count; and their early exit, which jumps
+// straight to the epilogue (nothing recorded: no clear, no barrier, no draw).
+inline constexpr uint8_t kShadowRenderPrologue501Bytes[] = {
+    0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89,
+    0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x53, 0x56, 0x57,
+    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xAC, 0x24,
+    0x08, 0xF2, 0xFF, 0xFF};
+inline constexpr uint8_t kShadowRenderLoads501Bytes[] = {
+    0x0F, 0xB6, 0xB2, 0xE4, 0xF5, 0x00, 0x00, 0x4D, 0x8B, 0xF8, 0x41, 0x0F,
+    0xB7, 0x78, 0x08};
+inline constexpr uint8_t kShadowRenderEarlyExit501Bytes[] = {
+    0x40, 0x84, 0xF6, 0x0F, 0x84, 0x90, 0x0A, 0x00, 0x00, 0x66, 0x85, 0xFF,
+    0x0F, 0x84, 0x87, 0x0A, 0x00, 0x00};
+inline constexpr uint8_t kShadowRenderEpilogue501Bytes[] = {
+    0x48, 0x81, 0xC4, 0xF8, 0x0E, 0x00, 0x00, 0x41, 0x5F, 0x41, 0x5E, 0x41,
+    0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B, 0x5D, 0xC3};
+inline constexpr CodeSite kShadowRenderCode501[] = {
+    {0x01D1EBF0, sig(kShadowRenderPrologue501Bytes)},
+    {0x01D1EC29, sig(kShadowRenderLoads501Bytes)},
+    {0x01D1ECC2, sig(kShadowRenderEarlyExit501Bytes)},
+    {0x01D1F75B, sig(kShadowRenderEpilogue501Bytes)},
+};
+// End-of-render cleanup (5.01 0x141BF7F10, collector), called by the frame
+// builder (5.01 0x141C1BD29) after the recording step (5.01 0x141C1BCD1) on
+// every render. It joins the render's SpeedTree shadow job ([collector+8]
+// scene, [scene+0x188] SpeedTree), so a skipped depth pass needs no join of
+// its own, and it zeroes set+0 and the set count, which a skipped fit writes
+// back. Not hooked: the first entry is not a function.
+inline constexpr uint8_t kShadowCleanupSpeedTreeJoin501Bytes[] = {
+    0x48, 0x8B, 0x7B, 0x08, 0x48, 0x85, 0xFF, 0x74, 0x34, 0x48, 0x8B, 0xBF,
+    0x88, 0x01, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x74, 0x28, 0x48, 0x8B, 0xCF,
+    0xE8, 0xF0, 0x56, 0x0F, 0x00};
+inline constexpr uint8_t kShadowCleanupSetHeader501Bytes[] = {
+    0x33, 0xF6, 0xC6, 0x83, 0xC2, 0x4D, 0x00, 0x00, 0x00, 0x48, 0x89, 0xB3,
+    0x00, 0x01, 0x00, 0x00, 0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0x66, 0x89, 0xB3,
+    0x08, 0x01, 0x00, 0x00};
+inline constexpr uint8_t kShadowFrameBuilderRecord501Bytes[] = {
+    0xE8, 0xCA, 0x69, 0x11, 0x00};
+inline constexpr uint8_t kShadowFrameBuilderCleanup501Bytes[] = {
+    0x48, 0x8D, 0x8E, 0x40, 0x07, 0x00, 0x00, 0xE8, 0xE2, 0xC1, 0xFD, 0xFF};
+inline constexpr CodeSite kShadowCleanupCode501[] = {
+    {0x01BF7F63, sig(kShadowCleanupSpeedTreeJoin501Bytes)},
+    {0x01BF7FB1, sig(kShadowCleanupSetHeader501Bytes)},
+    {0x01C1BCD1, sig(kShadowFrameBuilderRecord501Bytes)},
+    {0x01C1BD22, sig(kShadowFrameBuilderCleanup501Bytes)},
+};
+// Timers only: SpeedTree cascade views (speedtree, collector) and the
+// RenderShadows stage (renderer, collector) around the depth passes.
+inline constexpr uint8_t kSpeedTreeShadowViewsPrologue501Bytes[] = {
+    0x40, 0x55, 0x53, 0x41, 0x55, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24, 0x88,
+    0x48, 0x81, 0xEC, 0x78, 0x01, 0x00, 0x00, 0x83, 0xB9, 0xE0, 0x39, 0x00};
+inline constexpr uint8_t kRenderShadowsPrologue501Bytes[] = {
+    0x48, 0x8B, 0xC4, 0x41, 0x55, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x68, 0x4C,
+    0x8B, 0x7A, 0x10, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x68, 0x18, 0x48};
+inline constexpr CodeSite kSpeedTreeShadowViewsCode501[] = {
+    {0x01CEBC30, sig(kSpeedTreeShadowViewsPrologue501Bytes)},
+};
+inline constexpr CodeSite kRenderShadowsCode501[] = {
+    {0x01C34E90, sig(kRenderShadowsPrologue501Bytes)},
+};
+inline constexpr PerRemaster<CodeSites> kShadowFitCode{{sites(kShadowFitCode501)}};
+inline constexpr PerRemaster<CodeSites> kShadowRenderCode{{sites(kShadowRenderCode501)}};
+inline constexpr PerRemaster<CodeSites> kShadowCleanupCode{
+    {sites(kShadowCleanupCode501)}};
+inline constexpr PerRemaster<CodeSites> kSpeedTreeShadowViewsCode{
+    {sites(kSpeedTreeShadowViewsCode501)}};
+inline constexpr PerRemaster<CodeSites> kRenderShadowsCode{{sites(kRenderShadowsCode501)}};
+
+// [FIX:REMASTER-PAIR-PREVIOUS] Collector init (from kaarele's
+// [FEATURE:REMASTER-LOCAL-LIGHTS 2/2]): assigns the render's frame index
+// (+0xB0): mov eax,[scene+0x1B8]; mov [collector+0xB0],eax at the second site.
+// The three transform writers copy localToWorld (+0x40) to the previous
+// transform (+0x80) and mark it valid for the next render (+0xC0 = +0xEC + 1).
+inline constexpr uint8_t kCollectorInit501Bytes[] = {
+    0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x55, 0x48, 0x81, 0xEC, 0x90,
+    0x00, 0x00, 0x00, 0x48, 0x89, 0x70, 0x10, 0x49, 0x8B, 0xE8, 0x48, 0x89};
+inline constexpr uint8_t kCollectorFrameIndex501Bytes[] = {
+    0x8B, 0x85, 0xB8, 0x01, 0x00, 0x00, 0x41, 0x89, 0x86, 0xB0, 0x00, 0x00, 0x00};
+inline constexpr uint8_t kProxyRelinkTransform501Bytes[] = {
+    0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00, 0xFF, 0xC0, 0x89, 0x81, 0xC0, 0x00,
+    0x00, 0x00, 0x8B, 0x41, 0x40, 0x89, 0x81, 0x80, 0x00, 0x00, 0x00};
+inline constexpr uint8_t kProxyUpdateTransform501Bytes[] = {
+    0x48, 0x83, 0xEC, 0x58, 0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00, 0xFF, 0xC0,
+    0x89, 0x81, 0xC0, 0x00, 0x00, 0x00, 0x8B, 0x41, 0x40, 0x89, 0x81, 0x80,
+    0x00, 0x00, 0x00};
+inline constexpr uint8_t kDecalUpdateTransform501Bytes[] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00,
+    0x48, 0x8B, 0xD9, 0xFF, 0xC0, 0x89, 0x81, 0xC0, 0x00, 0x00, 0x00, 0x8B,
+    0x41, 0x40, 0x89, 0x81, 0x80, 0x00};
+inline constexpr PerRemaster<CodeSite> kCollectorInit{
+    {{0x01BF84D0, sig(kCollectorInit501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kCollectorFrameIndex{
+    {{0x01BF85B6, sig(kCollectorFrameIndex501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kProxyRelinkTransform{
+    {{0x01D46670, sig(kProxyRelinkTransform501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kProxyUpdateTransform{
+    {{0x01D46AA0, sig(kProxyUpdateTransform501Bytes)}}};
+inline constexpr PerRemaster<CodeSite> kDecalUpdateTransform{
+    {{0x01CF5A10, sig(kDecalUpdateTransform501Bytes)}}};
+
+// [FEATURE:REMASTER-SL-WINE-GATE] Streamline gate: call [GetProcAddress];
+// test rax,rax; jne +0x42 (the two bytes the bypass replaces, at +9);
+// cmp [rip+..],r13.
+inline constexpr uint8_t kStreamlineWineGate501Bytes[] = {
+    0xFF, 0x15, 0x68, 0x3F, 0xE1, 0x00, 0x48, 0x85, 0xC0,
+    0x75, 0x42, 0x4C, 0x39, 0x2D, 0x74, 0xF5, 0xCD, 0x03};
+inline constexpr PerRemaster<CodeSite> kStreamlineWineGate{
+    {{0x01B788C2, sig(kStreamlineWineGate501Bytes)}}};
+inline constexpr size_t kStreamlineWineGateJumpOffset = 9;
+
+constexpr bool site_matches(const uint8_t* module, CodeSite site) {
+    if (module == nullptr || site.rva == 0 || site.bytes.size == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < site.bytes.size; ++i) {
+        if (module[site.rva + i] != site.bytes.bytes[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr bool sites_match(const uint8_t* module, CodeSites list) {
+    if (list.count == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < list.count; ++i) {
+        if (!site_matches(module, list.sites[i])) {
+            return false;
+        }
+    }
+    return true;
+}
 
 inline constexpr Entry kEntries[] = {
-    {"IsAnyMenu", 0x01F3C5C0, 0x01DF41A0, {kIsAnyMenuBytes, sizeof(kIsAnyMenuBytes)}},
-    {"IsLoadingScreenVideoPlaying", 0x0154EED0, 0x0227A0F0,
-        {kIsLoadingScreenVideoPlayingBytes, sizeof(kIsLoadingScreenVideoPlayingBytes)}},
-    {"Actor.IsInGameplayScene", 0x01C4CD70, 0x0210B410,
-        {kActorIsInGameplaySceneBytes, sizeof(kActorIsInGameplaySceneBytes)}},
-    {"Actor.IsInNonGameplayCutscene", 0x01C4CD90, 0x0210B430,
-        {kActorIsInNonGameplayCutsceneBytes, sizeof(kActorIsInNonGameplayCutsceneBytes)}},
-    {"Game.IsPlayingNonGameplayScene", 0x01549800, 0x022753C0,
-        {kGameIsPlayingNonGameplaySceneBytes, sizeof(kGameIsPlayingNonGameplaySceneBytes)}},
-    {"FrameDataFactory", 0x016214C0, 0x022C0820,
-        {kFrameDataFactory501Bytes, sizeof(kFrameDataFactory501Bytes)}},
-    {"SceneEnqueue", 0x01621FC0, 0x022BE990,
-        {kSceneEnqueue501Bytes, sizeof(kSceneEnqueue501Bytes)}},
-    {"CameraDirector.GetTopmostCameraObject", 0x0161B9C0, 0x023825D0,
-        {kTopmostCameraObject501Bytes, sizeof(kTopmostCameraObject501Bytes)}},
-    {"ViewRebuild", 0x015FE550, 0x02293240,
-        {kViewRebuild501Bytes, sizeof(kViewRebuild501Bytes)}},
-    {"GameplayEntry", 0x01D00260, 0x01D0C570,
-        {kGameplayEntry501Bytes, sizeof(kGameplayEntry501Bytes)}},
-    {"RenderSceneSetup", 0x01553070, 0x0227D1F0,
-        {kRenderSceneSetup501Bytes, sizeof(kRenderSceneSetup501Bytes)}},
-    {"FrameBuilder", 0x01D86400, 0x01C1A210,
-        {kFrameBuilder501Bytes, sizeof(kFrameBuilder501Bytes)}},
-    {"CustomCamera.EnableManualControl", 0x01F580E0, 0x01E0D800,
-        {kCameraEnableManualControl501Bytes, sizeof(kCameraEnableManualControl501Bytes)}},
-    {"CameraDirector.GetCameraDirection", 0x0161BBC0, 0x023826F0,
-        {kCameraDirection501Bytes, sizeof(kCameraDirection501Bytes)}},
-    {"ViewportResolution", 0x01563DC0, 0x0228F3B0,
-        {kViewportResolution501Bytes, sizeof(kViewportResolution501Bytes)}},
-    {"CameraLightPlacement", 0x00718310, 0x0035B500,
-        {kCameraLightPlacement501Bytes, sizeof(kCameraLightPlacement501Bytes)}},
-    {"RenderFenceWait", 0, 0x01CABDE0,
-        {kRenderFenceWait501Bytes, sizeof(kRenderFenceWait501Bytes)}},
-    {"ParallelRenderCommands.FlushCommands", 0, 0x01C1CA10,
-        {kParallelFlushCommands501Bytes, sizeof(kParallelFlushCommands501Bytes)}},
-    {"DlssConstantsBuilder", 0x01CFE280, 0x01B80230,
-        {kDlssConstantsBuilder501Bytes, sizeof(kDlssConstantsBuilder501Bytes)}},
-    {"DlssInputPrepare", 0x01CFD760, 0x01B7F550,
-        {kDlssInputPrepare501Bytes, sizeof(kDlssInputPrepare501Bytes)}},
-    {"DlssSrApply", 0x01CFCF20, 0x01B7E720,
-        {kDlssSrApply501Bytes, sizeof(kDlssSrApply501Bytes)}},
-    {"TemporalCameraBuild", 0x015FE010, 0x02291600,
-        {kTemporalCameraBuild501Bytes, sizeof(kTemporalCameraBuild501Bytes)}},
-    {"DlssMipBias", 0, 0x01C1D180,
-        {kDlssMipBias501Bytes, sizeof(kDlssMipBias501Bytes)}},
-    {"FsrUpscaleDispatch", 0, 0x01C665B0,
-        {kFsrUpscaleDispatch501Bytes, sizeof(kFsrUpscaleDispatch501Bytes)}},
-    {"FrustumAabbTest", 0x0031E050, 0x0099B2B0,
-        {kFrustumAabbTest501Bytes, sizeof(kFrustumAabbTest501Bytes)}},
-    {"GuiFillRect", 0, 0x01C99780,
-        {kGuiFillRect501Bytes, sizeof(kGuiFillRect501Bytes)}},
+    {"IsAnyMenu", 0x01F3C5C0, {{0x01DF41A0}}, {{sig(kIsAnyMenuBytes)}}},
+    {"IsLoadingScreenVideoPlaying", 0x0154EED0, {{0x0227A0F0}},
+        {{sig(kIsLoadingScreenVideoPlayingBytes)}}},
+    {"Actor.IsInGameplayScene", 0x01C4CD70, {{0x0210B410}},
+        {{sig(kActorIsInGameplaySceneBytes)}}},
+    {"Actor.IsInNonGameplayCutscene", 0x01C4CD90, {{0x0210B430}},
+        {{sig(kActorIsInNonGameplayCutsceneBytes)}}},
+    {"Game.IsPlayingNonGameplayScene", 0x01549800, {{0x022753C0}},
+        {{sig(kGameIsPlayingNonGameplaySceneBytes)}}},
+    {"FrameDataFactory", 0x016214C0, {{0x022C0820}},
+        {{sig(kFrameDataFactory501Bytes)}}},
+    {"SceneEnqueue", 0x01621FC0, {{0x022BE990}},
+        {{sig(kSceneEnqueue501Bytes)}}},
+    {"CameraDirector.GetTopmostCameraObject", 0x0161B9C0, {{0x023825D0}},
+        {{sig(kTopmostCameraObject501Bytes)}}},
+    {"ViewRebuild", 0x015FE550, {{0x02293240}},
+        {{sig(kViewRebuild501Bytes)}}},
+    {"GameplayEntry", 0x01D00260, {{0x01D0C570}},
+        {{sig(kGameplayEntry501Bytes)}}},
+    {"RenderSceneSetup", 0x01553070, {{0x0227D1F0}},
+        {{sig(kRenderSceneSetup501Bytes)}}},
+    {"FrameBuilder", 0x01D86400, {{0x01C1A210}},
+        {{sig(kFrameBuilder501Bytes)}}},
+    {"CustomCamera.EnableManualControl", 0x01F580E0, {{0x01E0D800}},
+        {{sig(kCameraEnableManualControl501Bytes)}}},
+    {"CameraDirector.GetCameraDirection", 0x0161BBC0, {{0x023826F0}},
+        {{sig(kCameraDirection501Bytes)}}},
+    {"ViewportResolution", 0x01563DC0, {{0x0228F3B0}},
+        {{sig(kViewportResolution501Bytes)}}},
+    {"CameraLightPlacement", 0x00718310, {{0x0035B500}},
+        {{sig(kCameraLightPlacement501Bytes)}}},
+    {"RenderFenceWait", 0, {{0x01CABDE0}},
+        {{sig(kRenderFenceWait501Bytes)}}},
+    {"ParallelRenderCommands.FlushCommands", 0, {{0x01C1CA10}},
+        {{sig(kParallelFlushCommands501Bytes)}}},
+    {"DlssConstantsBuilder", 0x01CFE280, {{0x01B80230}},
+        {{sig(kDlssConstantsBuilder501Bytes)}}},
+    {"DlssInputPrepare", 0x01CFD760, {{0x01B7F550}},
+        {{sig(kDlssInputPrepare501Bytes)}}},
+    {"DlssSrApply", 0x01CFCF20, {{0x01B7E720}},
+        {{sig(kDlssSrApply501Bytes)}}},
+    {"TemporalCameraBuild", 0x015FE010, {{0x02291600}},
+        {{sig(kTemporalCameraBuild501Bytes)}}},
+    {"DlssMipBias", 0, {{0x01C1D180}},
+        {{sig(kDlssMipBias501Bytes)}}},
+    {"FsrUpscaleDispatch", 0, {{0x01C665B0}},
+        {{sig(kFsrUpscaleDispatch501Bytes)}}},
+    {"FrustumAabbTest", 0x0031E050, {{0x0099B2B0}},
+        {{sig(kFrustumAabbTest501Bytes)}}},
+    {"GuiFillRect", 0, {{0x01C99780}},
+        {{sig(kGuiFillRect501Bytes)}}},
 };
 static_assert(sizeof(kEntries) / sizeof(kEntries[0]) ==
     static_cast<size_t>(Function::Count));
@@ -516,89 +817,89 @@ enum class Value : size_t {
 struct ValueEntry {
     const char* name;
     uintptr_t next_gen_404;
-    uintptr_t remaster_501;
+    PerRemaster<uintptr_t> remaster;
 };
 
 inline constexpr ValueEntry kValues[] = {
-    {"RenderSchedulerGlobal", 0x057F5930, 0x05A5B8F0},
-    {"RenderContextSharedOffset", 0x620, 0x5440},
-    {"ViewCentreIndex", 0x100, 0x130},
-    {"CustomCameraVtable", 0x02D645B0, 0x03810198},
-    {"ViewFactoryReturn", 0x0162196D, 0x022C101A},
-    {"ViewCopyRebuildReturn", 0x015FF863, 0x02292EA7},
+    {"RenderSchedulerGlobal", 0x057F5930, {{0x05A5B8F0}}},
+    {"RenderContextSharedOffset", 0x620, {{0x5440}}},
+    {"ViewCentreIndex", 0x100, {{0x130}}},
+    {"CustomCameraVtable", 0x02D645B0, {{0x03810198}}},
+    {"ViewFactoryReturn", 0x0162196D, {{0x022C101A}}},
+    {"ViewCopyRebuildReturn", 0x015FF863, {{0x02292EA7}}},
     // The factory reads up to about +0xB765 (4.04) and +0xF714 (5.01).
-    {"SceneDescriptorBytes", 0xC000, 0x10000},
-    {"SceneDescriptorMinimumBytes", 0xB000, 0xF800},
-    {"GameplayFrameBuilderReturn", 0x01D002CF, 0x01D0C5E1},
+    {"SceneDescriptorBytes", 0xC000, {{0x10000}}},
+    {"SceneDescriptorMinimumBytes", 0xB000, {{0xF800}}},
+    {"GameplayFrameBuilderReturn", 0x01D002CF, {{0x01D0C5E1}}},
     // 5.01 values follow the view stride (+0xD0 per view) and match the
     // temporal writer (frame+0x10 +0x4D0/+0xAB0) and the builder (+0xBEC).
-    {"FrameSecondaryViewOffset", 0x530, 0x600},
-    {"FramePrimaryCentreOffset", 0x420, 0x4E0},
-    {"FrameSecondaryCentreOffset", 0x930, 0xAC0},
-    {"FrameInputExtentOffset", 0xA4C, 0xBEC},
+    {"FrameSecondaryViewOffset", 0x530, {{0x600}}},
+    {"FramePrimaryCentreOffset", 0x420, {{0x4E0}}},
+    {"FrameSecondaryCentreOffset", 0x930, {{0xAC0}}},
+    {"FrameInputExtentOffset", 0xA4C, {{0xBEC}}},
     // Secondary view +0x30 (view floats 0x0C-0x1B, unchanged below 0xAC).
-    {"FrameCameraTransformOffset", 0x560, 0x630},
+    {"FrameCameraTransformOffset", 0x560, {{0x630}}},
     // EnableManualControl: the custom-camera fields moved by +0x10 in 5.01.
-    {"CustomCameraManualControlOffset", 0x259, 0x269},
+    {"CustomCameraManualControlOffset", 0x259, {{0x269}}},
     // [FIX:PAIR-ENQUEUE-AFTER-FENCE 2/11] RenderSceneSetup 0x0227D1F0 calls
     // the frame factory (0x0227D97D), then waits on the fence at this+0x1D0
     // that the previous tick's CRenderCommand_Fence signals (0x0227D9F4; the
     // first call finds no fence, creates it and does not wait), then commits
     // the primary RenderScene and the next Fence command.
-    {"RenderSceneFactoryReturn", 0, 0x0227D982},
-    {"RenderSceneFenceWaitReturn", 0, 0x0227D9F7},
-    {"RenderSceneFenceOffset", 0, 0x1D0},
+    {"RenderSceneFactoryReturn", 0, {{0x0227D982}}},
+    {"RenderSceneFenceWaitReturn", 0, {{0x0227D9F7}}},
+    {"RenderSceneFenceOffset", 0, {{0x1D0}}},
     // ParallelRenderCommands (renderer+0x118): 17 spinlocks, then the append,
     // staged and ready lists, 17 buckets each of 12 bytes (pointer, u32
     // count): staged at +0x154 (count +0x15C), ready at +0x220. The publish
     // (renderer vtable +0x2F8, called by the RenderScene and Fence command
     // constructors) appends the append lists to the staged ones;
     // FlushCommands swaps staged into ready and applies the ready entries.
-    {"ParallelStagedCountOffset", 0, 0x15C},
-    {"ParallelBucketStride", 0, 0xC},
-    {"ParallelBucketCount", 0, 17},
+    {"ParallelStagedCountOffset", 0, {{0x15C}}},
+    {"ParallelBucketStride", 0, {{0xC}}},
+    {"ParallelBucketCount", 0, {{17}}},
     // Previous-frame camera record inside a view: the frame-data factory tests
     // its valid byte at r8+0x470 (4.04 0x0162152D) / r8+0x540 (5.01 0x022C0888),
     // with the view at descriptor+0x10.
-    {"TemporalCameraRecordOffset", 0x460, 0x530},
+    {"TemporalCameraRecordOffset", 0x460, {{0x530}}},
     // DLSS state object (rcx of the three DLSS functions): the Streamline
     // viewport id and the per-frame guards of the constants builder, the SR
     // apply and the input prepare (compared with frame_data +0xC44/+0xC40).
-    {"DlssStateViewport", 0, 0x180},
-    {"DlssStateConstantsFrame", 0x6C, 0x120},
-    {"DlssStateApplyFrame", 0x70, 0x124},
-    {"DlssStatePrepareFrame", 0x74, 0x128},
+    {"DlssStateViewport", 0, {{0x180}}},
+    {"DlssStateConstantsFrame", 0x6C, {{0x120}}},
+    {"DlssStateApplyFrame", 0x70, {{0x124}}},
+    {"DlssStatePrepareFrame", 0x74, {{0x128}}},
     // Byte the constants builder sets when this frame's constants request a
     // history reset (stored 0x01B80513, read for Constants.reset 0x01B80552).
-    {"DlssStateResetFlag", 0, 0x110},
+    {"DlssStateResetFlag", 0, {{0x110}}},
     // frame_data byte the upscaler dispatch tests to take the Ray
     // Reconstruction path instead of SR apply (0x01C09F7A).
-    {"DlssFrameRayReconstructionFlag", 0, 0xF73C},
+    {"DlssFrameRayReconstructionFlag", 0, {{0xF73C}}},
     // The DLSS functions receive frame + 0x10 (FrameBuilder: lea r14,[r12+0x10]).
-    {"DlssFrameDataFromFrame", 0x10, 0x10},
+    {"DlssFrameDataFromFrame", 0x10, {{0x10}}},
     // [FEATURE:REMASTER-FSR-PER-EYE 2/7] See kFsrUpscaleDispatch501Bytes.
-    {"FsrStateContext", 0, 0x40},
-    {"FsrStateResetFlag", 0, 0x26},
+    {"FsrStateContext", 0, {{0x40}}},
+    {"FsrStateResetFlag", 0, {{0x26}}},
     // [FEATURE:REMASTER-FSR2-PER-EYE 2/4] See kFsrBuiltinBranch501Bytes.
-    {"FsrBuiltinBranch", 0, 0x01C665D5},
-    {"Fsr2BuiltinDispatch", 0, 0x01CD4A20},
-    {"Fsr2DispatchResetSite", 0, 0x01CD4A72},
-    {"Fsr2DispatchParitySite", 0, 0x01CD4B88},
-    {"Fsr2DispatchUpscaledSite", 0, 0x01CD4BCC},
-    {"Fsr2DispatchLumaSite", 0, 0x01CD4C11},
-    {"Fsr2DispatchFrameIndexSite", 0, 0x01CD5197},
-    {"Fsr2DispatchCounterSite", 0, 0x01CD6612},
-    {"FsrStateBuiltinFsr2", 0, 0x8},
-    {"Fsr2FrameCounter", 0, 0x10},
-    {"Fsr2ResetFlag", 0, 0x14},
-    {"Fsr2FrameIndex", 0, 0x3C},
-    {"RenderSurfacesTargets", 0, 0x30},
-    {"RenderTargetVtable", 0, 0x036EBA80},
-    {"RenderTargetReleaseFunction", 0, 0x01BEF260},
-    {"RenderTargetCreateFunction", 0, 0x01BEF2C0},
-    {"RenderTargetIdStoreSite", 0, 0x01BEF8B2},
-    {"RenderTargetTexture", 0, 0x8},
-    {"RenderTargetObjectSize", 0, 0x50},
+    {"FsrBuiltinBranch", 0, {{0x01C665D5}}},
+    {"Fsr2BuiltinDispatch", 0, {{0x01CD4A20}}},
+    {"Fsr2DispatchResetSite", 0, {{0x01CD4A72}}},
+    {"Fsr2DispatchParitySite", 0, {{0x01CD4B88}}},
+    {"Fsr2DispatchUpscaledSite", 0, {{0x01CD4BCC}}},
+    {"Fsr2DispatchLumaSite", 0, {{0x01CD4C11}}},
+    {"Fsr2DispatchFrameIndexSite", 0, {{0x01CD5197}}},
+    {"Fsr2DispatchCounterSite", 0, {{0x01CD6612}}},
+    {"FsrStateBuiltinFsr2", 0, {{0x8}}},
+    {"Fsr2FrameCounter", 0, {{0x10}}},
+    {"Fsr2ResetFlag", 0, {{0x14}}},
+    {"Fsr2FrameIndex", 0, {{0x3C}}},
+    {"RenderSurfacesTargets", 0, {{0x30}}},
+    {"RenderTargetVtable", 0, {{0x036EBA80}}},
+    {"RenderTargetReleaseFunction", 0, {{0x01BEF260}}},
+    {"RenderTargetCreateFunction", 0, {{0x01BEF2C0}}},
+    {"RenderTargetIdStoreSite", 0, {{0x01BEF8B2}}},
+    {"RenderTargetTexture", 0, {{0x8}}},
+    {"RenderTargetObjectSize", 0, {{0x50}}},
     // [FIX:REMASTER-ANIMATED-VISIBILITY 2/8] CAnimatedComponent vtable slot 67
     // (4.04 0x015E1750, 5.01 0x02437970; shared by the mimic, moving-agent
     // and background-root components) tests the component's world bounds
@@ -606,48 +907,37 @@ inline constexpr ValueEntry kValues[] = {
     // While it is set, the update skips the skinned attachments (the body
     // keeps its last pose, or the bind pose if it was never updated) and only
     // moves plain child transforms such as a held weapon.
-    {"AnimatedComponentVisibilityReturn", 0x015E186C, 0x02437A90},
+    {"AnimatedComponentVisibilityReturn", 0x015E186C, {{0x02437A90}}},
     // [FIX:HUD-FADE-FILL] Screen fade (theGame.FadeOut/FadeIn, blackscreens)
     // in the GUI pass 0x01C26A60: after the HUD movie lists, if the amount at
     // fade block +0x48 is above 0, the colour (rgb*255, amount*255) goes to
     // GuiFillRect (call 0x01C26F1E). 0x01C0B7E0 is a standalone copy of that
     // draw (call 0x01C0B948). 4.04 has no such helper.
-    {"GuiFadeAmountTest", 0, 0x01C26DE4},
-    {"GuiFadeFillReturn", 0, 0x01C26F23},
-    {"FadeObjectFillReturn", 0, 0x01C0B94D},
+    {"GuiFadeAmountTest", 0, {{0x01C26DE4}}},
+    {"GuiFadeFillReturn", 0, {{0x01C26F23}}},
+    {"FadeObjectFillReturn", 0, {{0x01C0B94D}}},
 };
 static_assert(sizeof(kValues) / sizeof(kValues[0]) == static_cast<size_t>(Value::Count));
 
 constexpr uintptr_t value(game_build::Build build, Value which) {
     const ValueEntry& entry = kValues[static_cast<size_t>(which)];
-    switch (build) {
-    case game_build::Build::NextGen404:
+    if (build == game_build::Build::NextGen404) {
         return entry.next_gen_404;
-    case game_build::Build::Remaster501:
-        return entry.remaster_501;
-    case game_build::Build::Unknown:
-        break;
     }
-    return 0;
+    return at(build, entry.remaster);
 }
 
 // RVA of |function| on |build|, or 0 when it is unknown there.
 constexpr uintptr_t rva(game_build::Build build, Function function) {
-    switch (build) {
-    case game_build::Build::NextGen404:
+    if (build == game_build::Build::NextGen404) {
         return entry(function).next_gen_404;
-    case game_build::Build::Remaster501:
-        return entry(function).remaster_501;
-    case game_build::Build::Unknown:
-        break;
     }
-    return 0;
+    return at(build, entry(function).remaster);
 }
 
 // Expected leading bytes at the RVA on |build|; empty when none are checked.
 constexpr Signature signature(game_build::Build build, Function function) {
-    return build == game_build::Build::Remaster501 ?
-        entry(function).remaster_501_signature : Signature{nullptr, 0};
+    return at(build, entry(function).remaster_signature);
 }
 
 constexpr bool signature_matches(const uint8_t* code, Signature expected) {

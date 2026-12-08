@@ -16514,9 +16514,6 @@ HRESULT STDMETHODCALLTYPE hook_close_command_list_vrs(
 // render stage waits on which jobs.
 using EngineJobWaitFn = void(__fastcall*)(void*);
 EngineJobWaitFn g_engine_job_wait{};
-constexpr uintptr_t kRemaster501JobWaitRva = 0x1D53740;
-constexpr std::array<uint8_t, 10> kRemaster501JobWaitPrologue{
-    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30};
 
 struct JobWaitSite {
     std::atomic<uintptr_t> return_address{};
@@ -16539,13 +16536,6 @@ using EngineStageWaitFn = void(__fastcall*)(void*, int32_t);
 using EngineCommandPollFn = uint8_t(__fastcall*)(void*, void*);
 EngineStageWaitFn g_engine_stage_wait{};
 EngineCommandPollFn g_engine_command_poll{};
-constexpr uintptr_t kRemaster501StageWaitRva = 0x1BF9770;
-constexpr std::array<uint8_t, 10> kRemaster501StageWaitPrologue{
-    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x30};
-constexpr uintptr_t kRemaster501CommandPollRva = 0x1C69AE0;
-constexpr std::array<uint8_t, 16> kRemaster501CommandPollPrologue{
-    0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,
-    0x48, 0x83, 0xEC, 0x20};
 
 std::array<JobWaitSite, 64> g_job_wait_sites{};
 std::atomic<uint64_t> g_job_wait_site_overflow{};
@@ -16609,14 +16599,14 @@ uint8_t __fastcall hook_engine_command_poll(void* object, void* state) {
     return result;
 }
 
-bool install_engine_wait_hook(uint8_t* module, uintptr_t rva,
-    const uint8_t* prologue, size_t prologue_size, void* detour, void** original,
+bool install_engine_wait_hook(uint8_t* module,
+    w3vr::engine_addresses::CodeSite site, void* detour, void** original,
     const char* name) {
-    auto* target = module + rva;
-    if (std::memcmp(target, prologue, prologue_size) != 0) {
+    if (!w3vr::engine_addresses::site_matches(module, site)) {
         log_vrs_line("PERF %s wait profile off: prologue mismatch", name);
         return false;
     }
+    auto* target = module + site.rva;
     if (MH_CreateHook(target, detour, original) == MH_OK &&
         MH_EnableHook(target) == MH_OK) {
         log_vrs_line("PERF %s wait profile on target=%p", name, target);
@@ -16631,27 +16621,24 @@ void install_job_wait_profile_hook() {
     if (!g_config.perf_job_wait_profile || g_engine_job_wait != nullptr) {
         return;
     }
+    namespace addresses = w3vr::engine_addresses;
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
-        module == nullptr) {
+    const auto build = running_game_build();
+    if (!w3vr::game_build::is_remaster(build) || module == nullptr) {
         g_config.perf_job_wait_profile = false;
         log_vrs_line("PERF job wait profile off: build mismatch");
         return;
     }
-    if (!install_engine_wait_hook(module, kRemaster501JobWaitRva,
-            kRemaster501JobWaitPrologue.data(), kRemaster501JobWaitPrologue.size(),
+    if (!install_engine_wait_hook(module, addresses::at(build, addresses::kEngineJobWait),
             reinterpret_cast<void*>(&hook_engine_job_wait),
             reinterpret_cast<void**>(&g_engine_job_wait), "job")) {
         g_config.perf_job_wait_profile = false;
         return;
     }
-    install_engine_wait_hook(module, kRemaster501StageWaitRva,
-        kRemaster501StageWaitPrologue.data(), kRemaster501StageWaitPrologue.size(),
+    install_engine_wait_hook(module, addresses::at(build, addresses::kEngineStageWait),
         reinterpret_cast<void*>(&hook_engine_stage_wait),
         reinterpret_cast<void**>(&g_engine_stage_wait), "stage");
-    install_engine_wait_hook(module, kRemaster501CommandPollRva,
-        kRemaster501CommandPollPrologue.data(),
-        kRemaster501CommandPollPrologue.size(),
+    install_engine_wait_hook(module, addresses::at(build, addresses::kEngineCommandPoll),
         reinterpret_cast<void*>(&hook_engine_command_poll),
         reinterpret_cast<void**>(&g_engine_command_poll), "cmdpoll");
 }
@@ -17569,7 +17556,7 @@ void load_config() {
         // profile follows the other [perf] switches and needs the census log.
         g_config.remaster_shadow_pair_reuse = 0;
         g_config.perf_shadow_profile = false;
-        if (running_game_build() == w3vr::game_build::Build::Remaster501) {
+        if (w3vr::game_build::is_remaster(running_game_build())) {
             const int shadow_pair_reuse =
                 read_ini_int("engine", "remaster_shadow_pair_reuse", 1);
             g_config.remaster_shadow_pair_reuse =
@@ -17586,7 +17573,7 @@ void load_config() {
         // Default on (this fork, as in kaarele's release settings).
         g_config.remaster_pair_jitter = false;
         g_config.remaster_pair_noise = false;
-        if (running_game_build() == w3vr::game_build::Build::Remaster501) {
+        if (w3vr::game_build::is_remaster(running_game_build())) {
             g_config.remaster_pair_jitter =
                 read_ini_bool("engine", "remaster_pair_jitter", true);
             g_config.remaster_pair_noise =
@@ -17595,7 +17582,7 @@ void load_config() {
         // [FIX:REMASTER-PAIR-PREVIOUS 1/4] Default on (this fork, as in
         // kaarele's release settings).
         g_config.remaster_pair_previous_transforms = false;
-        if (running_game_build() == w3vr::game_build::Build::Remaster501) {
+        if (w3vr::game_build::is_remaster(running_game_build())) {
             g_config.remaster_pair_previous_transforms = read_ini_bool(
                 "engine", "remaster_pair_previous_transforms", true);
         }
@@ -37536,17 +37523,14 @@ void install_pair_enqueue_after_fence_hooks() {
         // The call bytes end at the return address, so they also prove that
         // it belongs to this call.
         const auto site_matches = [module](uintptr_t return_rva,
-                                      const uint8_t* bytes, size_t size) {
-            return return_rva > size &&
-                addresses::signature_matches(module + return_rva - size,
-                    addresses::Signature{bytes, size});
+                                      addresses::Signature bytes) {
+            return bytes.size != 0 && return_rva > bytes.size &&
+                addresses::signature_matches(module + return_rva - bytes.size, bytes);
         };
         const bool factory_site = site_matches(factory_return,
-            addresses::kRenderSceneFactoryCall501Bytes,
-            sizeof(addresses::kRenderSceneFactoryCall501Bytes));
+            addresses::at(build, addresses::kRenderSceneFactoryCallBytes));
         const bool wait_site = site_matches(wait_return,
-            addresses::kRenderSceneFenceWaitCall501Bytes,
-            sizeof(addresses::kRenderSceneFenceWaitCall501Bytes));
+            addresses::at(build, addresses::kRenderSceneFenceWaitCallBytes));
         auto* target = factory_site && wait_site
             ? engine_function_target(addresses::Function::RenderFenceWait)
             : nullptr;
@@ -38699,20 +38683,17 @@ void install_engine_animated_component_visibility_hook() {
         return;
     }
 
-    constexpr size_t kCallBytes =
-        sizeof(addresses::kAnimatedComponentFrustumCall501Bytes);
-    const auto code_matches = [module](uintptr_t rva, const uint8_t* bytes,
-                                  size_t size) {
-        return module != nullptr && rva != 0 &&
-            addresses::signature_matches(
-                module + rva, addresses::Signature{bytes, size});
+    const auto call_bytes =
+        addresses::at(build, addresses::kAnimatedComponentFrustumCallBytes);
+    const size_t call_size = call_bytes.size;
+    const auto code_matches = [module](uintptr_t rva, addresses::Signature bytes) {
+        return module != nullptr && rva != 0 && bytes.size != 0 &&
+            addresses::signature_matches(module + rva, bytes);
     };
-    const bool call_matches = return_rva > kCallBytes &&
-        code_matches(return_rva - kCallBytes,
-            addresses::kAnimatedComponentFrustumCall501Bytes, kCallBytes);
+    const bool call_matches = return_rva > call_size &&
+        code_matches(return_rva - call_size, call_bytes);
     const bool store_matches = code_matches(return_rva,
-        addresses::kAnimatedComponentFrustumStore501Bytes,
-        sizeof(addresses::kAnimatedComponentFrustumStore501Bytes));
+        addresses::at(build, addresses::kAnimatedComponentFrustumStoreBytes));
     if (!call_matches || !store_matches) {
         log_line("Animated component visibility off: code mismatch call=%d "
             "store=%d caller_return_rva=0x%llX",
@@ -38721,7 +38702,7 @@ void install_engine_animated_component_visibility_hook() {
         return;
     }
     auto* tester = engine_function_target(addresses::Function::FrustumAabbTest);
-    auto* call = module + return_rva - kCallBytes;
+    auto* call = module + return_rva - call_size;
     if (tester == nullptr ||
         w3vr::call_site_hook::call_destination(call) !=
             reinterpret_cast<uintptr_t>(tester)) {
@@ -38791,35 +38772,35 @@ void __fastcall hook_engine_async_anim_frustum_build(void* frustum,
 // call, the copy after it, the callee's entry and the tick's plane test.
 void install_engine_async_anim_tick_visibility_hook() {
     namespace addresses = w3vr::engine_addresses;
+    const auto build = running_game_build();
     if (!g_config.engine_async_anim_tick_visible ||
         g_engine_async_anim_frustum_build != nullptr ||
-        running_game_build() != w3vr::game_build::Build::Remaster501) {
+        !w3vr::game_build::is_remaster(build)) {
         return;
     }
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    const auto code_matches = [module](uintptr_t rva, const uint8_t* bytes,
-                                  size_t size) {
-        return module != nullptr &&
-            addresses::signature_matches(
-                module + rva, addresses::Signature{bytes, size});
+    const auto code_matches = [module](uintptr_t rva, addresses::Signature bytes) {
+        return module != nullptr && rva != 0 && bytes.size != 0 &&
+            addresses::signature_matches(module + rva, bytes);
     };
-    constexpr uintptr_t kReturnRva = addresses::kAsyncAnimTickFrustumReturn501Rva;
-    constexpr size_t kCallBytes = sizeof(addresses::kAsyncAnimTickFrustumCall501Bytes);
-    const bool call_matches = code_matches(kReturnRva - kCallBytes,
-        addresses::kAsyncAnimTickFrustumCall501Bytes, kCallBytes);
-    const bool copy_matches = code_matches(kReturnRva,
-        addresses::kAsyncAnimTickFrustumCopy501Bytes,
-        sizeof(addresses::kAsyncAnimTickFrustumCopy501Bytes));
-    const bool builder_matches = code_matches(addresses::kFrustumFromMatrix501Rva,
-        addresses::kFrustumFromMatrix501Bytes,
-        sizeof(addresses::kFrustumFromMatrix501Bytes));
-    const bool cull_matches = code_matches(addresses::kAsyncAnimTickCull501Rva,
-        addresses::kAsyncAnimTickCull501Bytes,
-        sizeof(addresses::kAsyncAnimTickCull501Bytes));
-    auto* call = module != nullptr ? module + kReturnRva - kCallBytes : nullptr;
+    const uintptr_t return_rva =
+        addresses::at(build, addresses::kAsyncAnimTickFrustumReturnRva);
+    const auto call_bytes =
+        addresses::at(build, addresses::kAsyncAnimTickFrustumCallBytes);
+    const uintptr_t builder_rva = addresses::at(build, addresses::kFrustumFromMatrixRva);
+    const bool call_matches = return_rva > call_bytes.size &&
+        code_matches(return_rva - call_bytes.size, call_bytes);
+    const bool copy_matches = code_matches(return_rva,
+        addresses::at(build, addresses::kAsyncAnimTickFrustumCopyBytes));
+    const bool builder_matches = code_matches(builder_rva,
+        addresses::at(build, addresses::kFrustumFromMatrixBytes));
+    const bool cull_matches = code_matches(
+        addresses::at(build, addresses::kAsyncAnimTickCullRva),
+        addresses::at(build, addresses::kAsyncAnimTickCullBytes));
+    auto* call = call_matches ? module + return_rva - call_bytes.size : nullptr;
     const bool reaches_builder = call_matches &&
         w3vr::call_site_hook::call_destination(call) ==
-            reinterpret_cast<uintptr_t>(module + addresses::kFrustumFromMatrix501Rva);
+            reinterpret_cast<uintptr_t>(module + builder_rva);
     if (!call_matches || !copy_matches || !builder_matches || !cull_matches ||
         !reaches_builder) {
         log_line("Async animation tick visibility off: code mismatch call=%d "
@@ -38839,9 +38820,9 @@ void install_engine_async_anim_tick_visibility_hook() {
     }
     log_line("Async animation tick visibility hooked build=%s builder_rva=0x%llX "
         "caller_return_rva=0x%llX call=%p relay=%p",
-        w3vr::game_build::name(running_game_build()),
-        static_cast<unsigned long long>(addresses::kFrustumFromMatrix501Rva),
-        static_cast<unsigned long long>(kReturnRva), call, relay);
+        w3vr::game_build::name(build),
+        static_cast<unsigned long long>(builder_rva),
+        static_cast<unsigned long long>(return_rva), call, relay);
 }
 
 // [FIX:REMASTER-ANIMATED-VISIBILITY 8/8] Called from the census under
@@ -46094,103 +46075,7 @@ uintptr_t __fastcall hook_remaster_dlss_sr_apply(
 // the depth passes read them, and a skipped fit always skips those. A hash of
 // the persistent fit bytes, taken after the seed's fit and checked before the
 // skip, shows that nothing else touched the set in between.
-constexpr uintptr_t kRemaster501ShadowCascadeFitRva = 0x1BF39B0;
-constexpr uintptr_t kRemaster501ShadowCascadeRenderRva = 0x1D1EBF0;
-constexpr uintptr_t kRemaster501SpeedTreeShadowViewsRva = 0x1CEBC30;
-constexpr uintptr_t kRemaster501RenderShadowsRva = 0x1C34E90;
-
-struct EngineCodeBytes {
-    uintptr_t rva;
-    const uint8_t* bytes;
-    size_t size;
-};
-
-// Fit and cull (collector): the prologue through lea rbx,[rcx+0x100] (the
-// set); after the fit, set+0 = collector, the frame+0xF5E4 and set+0x8 count
-// tests and the copy of the caster frusta to [collector+0x4EE8]+0x1C0 with the
-// count at +0x6C0. The fit 0x141CD7500 toggles the parity byte set+0x4CA0.
-constexpr uint8_t kShadowFitPrologue[] = {
-    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89,
-    0x7C, 0x24, 0x18, 0x4C, 0x89, 0x74, 0x24, 0x20, 0x55, 0x48, 0x81, 0xEC,
-    0x60, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x6C, 0x24, 0x40, 0x48, 0x83, 0xE5,
-    0xE0, 0x48, 0x8B, 0x51, 0x10, 0x48, 0x8D, 0x99, 0x00, 0x01, 0x00, 0x00};
-constexpr uint8_t kShadowFitStore[] = {
-    0x48, 0x89, 0x3B, 0x48, 0x8B, 0x47, 0x10, 0x44, 0x38, 0xB0, 0xE4, 0xF5,
-    0x00, 0x00, 0x0F, 0x84, 0x26, 0x02, 0x00, 0x00, 0x0F, 0xB7, 0x87, 0x08,
-    0x01, 0x00, 0x00, 0x66, 0x85, 0xC0, 0x0F, 0x84, 0x16, 0x02, 0x00, 0x00,
-    0x4C, 0x8B, 0x8F, 0xE8, 0x4E, 0x00, 0x00, 0x4D, 0x85, 0xC9, 0x0F, 0x84,
-    0xD2, 0x00, 0x00, 0x00, 0x41, 0x89, 0x81, 0xC0, 0x06, 0x00, 0x00};
-constexpr uint8_t kShadowFitFrusta[] = {0x49, 0x8D, 0x81, 0xC0, 0x01, 0x00, 0x00};
-constexpr uint8_t kShadowFitParity[] = {0x41, 0x2A, 0x87, 0xA0, 0x4C, 0x00, 0x00};
-constexpr EngineCodeBytes kShadowFitCode[] = {
-    {0x1BF39B0, kShadowFitPrologue, sizeof(kShadowFitPrologue)},
-    {0x1BF3A74, kShadowFitStore, sizeof(kShadowFitStore)},
-    {0x1BF3AC0, kShadowFitFrusta, sizeof(kShadowFitFrusta)},
-    {0x1CD8531, kShadowFitParity, sizeof(kShadowFitParity)},
-};
-// Cascade depth passes (renderer, frame, set, smap): the prologue; the loads
-// of frame+0xF5E4 and the set count; and their early exit, which jumps
-// straight to the epilogue (nothing recorded: no clear, no barrier, no draw).
-constexpr uint8_t kShadowRenderPrologue[] = {
-    0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89,
-    0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x53, 0x56, 0x57,
-    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xAC, 0x24,
-    0x08, 0xF2, 0xFF, 0xFF};
-constexpr uint8_t kShadowRenderLoads[] = {
-    0x0F, 0xB6, 0xB2, 0xE4, 0xF5, 0x00, 0x00, 0x4D, 0x8B, 0xF8, 0x41, 0x0F,
-    0xB7, 0x78, 0x08};
-constexpr uint8_t kShadowRenderEarlyExit[] = {
-    0x40, 0x84, 0xF6, 0x0F, 0x84, 0x90, 0x0A, 0x00, 0x00, 0x66, 0x85, 0xFF,
-    0x0F, 0x84, 0x87, 0x0A, 0x00, 0x00};
-constexpr uint8_t kShadowRenderEpilogue[] = {
-    0x48, 0x81, 0xC4, 0xF8, 0x0E, 0x00, 0x00, 0x41, 0x5F, 0x41, 0x5E, 0x41,
-    0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B, 0x5D, 0xC3};
-constexpr EngineCodeBytes kShadowRenderCode[] = {
-    {0x1D1EBF0, kShadowRenderPrologue, sizeof(kShadowRenderPrologue)},
-    {0x1D1EC29, kShadowRenderLoads, sizeof(kShadowRenderLoads)},
-    {0x1D1ECC2, kShadowRenderEarlyExit, sizeof(kShadowRenderEarlyExit)},
-    {0x1D1F75B, kShadowRenderEpilogue, sizeof(kShadowRenderEpilogue)},
-};
-// End-of-render cleanup 0x141BF7F10(collector), called by the frame builder at
-// 0x141C1BD29 after the recording step (0x141C1BCD1) on every render. It joins
-// the render's SpeedTree shadow job ([collector+8] scene, [scene+0x188]
-// SpeedTree, 0x141CED670), so a skipped depth pass needs no join of its own,
-// and it zeroes set+0 and the set count, which a skipped fit writes back.
-constexpr uint8_t kShadowCleanupSpeedTreeJoin[] = {
-    0x48, 0x8B, 0x7B, 0x08, 0x48, 0x85, 0xFF, 0x74, 0x34, 0x48, 0x8B, 0xBF,
-    0x88, 0x01, 0x00, 0x00, 0x48, 0x85, 0xFF, 0x74, 0x28, 0x48, 0x8B, 0xCF,
-    0xE8, 0xF0, 0x56, 0x0F, 0x00};
-constexpr uint8_t kShadowCleanupSetHeader[] = {
-    0x33, 0xF6, 0xC6, 0x83, 0xC2, 0x4D, 0x00, 0x00, 0x00, 0x48, 0x89, 0xB3,
-    0x00, 0x01, 0x00, 0x00, 0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0x66, 0x89, 0xB3,
-    0x08, 0x01, 0x00, 0x00};
-constexpr uint8_t kShadowFrameBuilderRecord[] = {0xE8, 0xCA, 0x69, 0x11, 0x00};
-constexpr uint8_t kShadowFrameBuilderCleanup[] = {
-    0x48, 0x8D, 0x8E, 0x40, 0x07, 0x00, 0x00, 0xE8, 0xE2, 0xC1, 0xFD, 0xFF};
-constexpr EngineCodeBytes kShadowCleanupCode[] = {
-    {0x1BF7F63, kShadowCleanupSpeedTreeJoin,
-        sizeof(kShadowCleanupSpeedTreeJoin)},
-    {0x1BF7FB1, kShadowCleanupSetHeader, sizeof(kShadowCleanupSetHeader)},
-    {0x1C1BCD1, kShadowFrameBuilderRecord, sizeof(kShadowFrameBuilderRecord)},
-    {0x1C1BD22, kShadowFrameBuilderCleanup,
-        sizeof(kShadowFrameBuilderCleanup)},
-};
-// Timers only: SpeedTree cascade views (speedtree, collector) and the
-// RenderShadows stage (renderer, collector) around the depth passes.
-constexpr uint8_t kSpeedTreeShadowViewsPrologue[] = {
-    0x40, 0x55, 0x53, 0x41, 0x55, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24, 0x88,
-    0x48, 0x81, 0xEC, 0x78, 0x01, 0x00, 0x00, 0x83, 0xB9, 0xE0, 0x39, 0x00};
-constexpr uint8_t kRenderShadowsPrologue[] = {
-    0x48, 0x8B, 0xC4, 0x41, 0x55, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x68, 0x4C,
-    0x8B, 0x7A, 0x10, 0x48, 0x89, 0x58, 0x10, 0x48, 0x89, 0x68, 0x18, 0x48};
-constexpr EngineCodeBytes kSpeedTreeShadowViewsCode[] = {
-    {0x1CEBC30, kSpeedTreeShadowViewsPrologue,
-        sizeof(kSpeedTreeShadowViewsPrologue)},
-};
-constexpr EngineCodeBytes kRenderShadowsCode[] = {
-    {0x1C34E90, kRenderShadowsPrologue, sizeof(kRenderShadowsPrologue)},
-};
-
+// Code bytes and sites: kShadowFitCode etc. in engine_addresses.h.
 constexpr size_t kShadowCollectorFrameOffset = 0x10;
 constexpr size_t kShadowCollectorActiveOffset = 0xCA;
 constexpr size_t kShadowCollectorSetOffset = 0x100;
@@ -47373,17 +47258,6 @@ void log_shadow_census_locked(uint64_t window_presents, int64_t qpc_frequency) {
     }
 }
 
-bool engine_code_matches(
-    const uint8_t* module, const EngineCodeBytes* code, size_t count) {
-    for (size_t index = 0; index < count; ++index) {
-        if (std::memcmp(module + code[index].rva, code[index].bytes,
-                code[index].size) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool create_shadow_pair_hook(uint8_t* module, uintptr_t rva, void* detour,
     void** original, const char* name) {
     auto* target = module + rva;
@@ -47408,20 +47282,24 @@ void install_remaster_shadow_pair_hooks() {
         g_engine_shadow_cascade_fit != nullptr) {
         return;
     }
+    namespace addresses = w3vr::engine_addresses;
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
-        module == nullptr) {
+    const auto build = running_game_build();
+    if (!w3vr::game_build::is_remaster(build) || module == nullptr) {
         g_config.remaster_shadow_pair_reuse = 0;
         g_config.perf_shadow_profile = false;
         log_shadow_pair_line("Shadow pair reuse and profile off: build mismatch");
         return;
     }
-    const bool fit_code = engine_code_matches(
-        module, kShadowFitCode, std::size(kShadowFitCode));
-    const bool render_code = engine_code_matches(
-        module, kShadowRenderCode, std::size(kShadowRenderCode));
-    const bool cleanup_code = engine_code_matches(
-        module, kShadowCleanupCode, std::size(kShadowCleanupCode));
+    const auto fit_sites = addresses::at(build, addresses::kShadowFitCode);
+    const auto render_sites = addresses::at(build, addresses::kShadowRenderCode);
+    const auto speedtree_sites =
+        addresses::at(build, addresses::kSpeedTreeShadowViewsCode);
+    const auto shadows_sites = addresses::at(build, addresses::kRenderShadowsCode);
+    const bool fit_code = addresses::sites_match(module, fit_sites);
+    const bool render_code = addresses::sites_match(module, render_sites);
+    const bool cleanup_code = addresses::sites_match(
+        module, addresses::at(build, addresses::kShadowCleanupCode));
     const int requested = g_config.remaster_shadow_pair_reuse;
     if (requested != 0 && (!render_code || !cleanup_code ||
             (requested == 1 && !fit_code))) {
@@ -47435,14 +47313,14 @@ void install_remaster_shadow_pair_hooks() {
     bool render_hooked{};
     if (fit_code && (mode == 1 || profile)) {
         fit_hooked = create_shadow_pair_hook(module,
-            kRemaster501ShadowCascadeFitRva,
+            fit_sites.sites[0].rva,
             reinterpret_cast<void*>(&hook_engine_shadow_cascade_fit),
             reinterpret_cast<void**>(&g_engine_shadow_cascade_fit),
             "cascade fit");
     }
     if (render_code && (mode != 0 || profile)) {
         render_hooked = create_shadow_pair_hook(module,
-            kRemaster501ShadowCascadeRenderRva,
+            render_sites.sites[0].rva,
             reinterpret_cast<void*>(&hook_engine_shadow_cascade_render),
             reinterpret_cast<void**>(&g_engine_shadow_cascade_render),
             "cascade render");
@@ -47450,18 +47328,16 @@ void install_remaster_shadow_pair_hooks() {
     bool speedtree_hooked{};
     bool shadows_hooked{};
     if (profile) {
-        if (engine_code_matches(module, kSpeedTreeShadowViewsCode,
-                std::size(kSpeedTreeShadowViewsCode))) {
+        if (addresses::sites_match(module, speedtree_sites)) {
             speedtree_hooked = create_shadow_pair_hook(module,
-                kRemaster501SpeedTreeShadowViewsRva,
+                speedtree_sites.sites[0].rva,
                 reinterpret_cast<void*>(&hook_engine_speedtree_shadow_views),
                 reinterpret_cast<void**>(&g_engine_speedtree_shadow_views),
                 "speedtree views timer");
         }
-        if (engine_code_matches(module, kRenderShadowsCode,
-                std::size(kRenderShadowsCode))) {
+        if (addresses::sites_match(module, shadows_sites)) {
             shadows_hooked = create_shadow_pair_hook(module,
-                kRemaster501RenderShadowsRva,
+                shadows_sites.sites[0].rva,
                 reinterpret_cast<void*>(&hook_engine_render_shadows),
                 reinterpret_cast<void**>(&g_engine_render_shadows),
                 "render shadows timer");
@@ -48149,65 +48025,60 @@ const char* resolve_remaster_fsr2_builtin_path(const uint8_t* dispatch) {
     const auto at = [&](addresses::Value which) {
         return module + addresses::value(build, which);
     };
-    const auto matches = [](const uint8_t* code, const uint8_t* bytes,
-                             size_t size) {
-        return addresses::signature_matches(code, addresses::Signature{bytes, size});
+    const auto matches = [](const uint8_t* code, addresses::Signature expected) {
+        return expected.size != 0 && addresses::signature_matches(code, expected);
+    };
+    const auto bytes = [build](const addresses::PerRemaster<addresses::Signature>& per) {
+        return addresses::at(build, per);
     };
     // cmp byte [rip+disp32], 0 at +0x15 (the last two signature bytes), then
     // mov rdi,r8; mov r14,rdx; mov rbx,rcx and the branch at +0x25.
-    constexpr uint8_t kAfterFlagTest[] = {
+    static constexpr uint8_t kAfterFlagTest[] = {
         0x00, 0x49, 0x8B, 0xF8, 0x4C, 0x8B, 0xF2, 0x48, 0x8B, 0xD9};
-    constexpr size_t kFlagDisp = sizeof(addresses::kFsrUpscaleDispatch501Bytes);
-    if (!matches(dispatch + kFlagDisp + 4, kAfterFlagTest, sizeof(kAfterFlagTest))) {
+    const size_t flag_disp =
+        addresses::signature(build, addresses::Function::FsrUpscaleDispatch).size;
+    if (!matches(dispatch + flag_disp + 4, addresses::sig(kAfterFlagTest))) {
         return "flag test";
     }
     const uint8_t* branch = at(addresses::Value::FsrBuiltinBranch);
-    if (branch != dispatch + kFlagDisp + 4 + sizeof(kAfterFlagTest) ||
-        !matches(branch, addresses::kFsrBuiltinBranch501Bytes,
-            sizeof(addresses::kFsrBuiltinBranch501Bytes))) {
+    const addresses::Signature branch_bytes = bytes(addresses::kFsrBuiltinBranchBytes);
+    if (branch != dispatch + flag_disp + 4 + sizeof(kAfterFlagTest) ||
+        !matches(branch, branch_bytes)) {
         return "built-in branch";
     }
     const uint8_t* fsr2 = at(addresses::Value::Fsr2BuiltinDispatch);
-    const uint8_t* call = branch + sizeof(addresses::kFsrBuiltinBranch501Bytes) - 1;
+    const uint8_t* call = branch + branch_bytes.size - 1;
     if (w3vr::call_site_hook::call_destination(call) !=
             reinterpret_cast<uintptr_t>(fsr2) ||
-        !matches(fsr2, addresses::kFsr2BuiltinDispatch501Bytes,
-            sizeof(addresses::kFsr2BuiltinDispatch501Bytes))) {
+        !matches(fsr2, bytes(addresses::kFsr2BuiltinDispatchBytes))) {
         return "built-in FSR2 dispatch";
     }
     const struct {
         addresses::Value site;
-        const uint8_t* bytes;
-        size_t size;
+        addresses::Signature bytes;
         const char* name;
     } sites[] = {
-        {addresses::Value::Fsr2DispatchResetSite, addresses::kFsr2DispatchReset501Bytes,
-            sizeof(addresses::kFsr2DispatchReset501Bytes), "reset byte"},
-        {addresses::Value::Fsr2DispatchParitySite, addresses::kFsr2DispatchParity501Bytes,
-            sizeof(addresses::kFsr2DispatchParity501Bytes), "parity/LockStatus"},
+        {addresses::Value::Fsr2DispatchResetSite,
+            bytes(addresses::kFsr2DispatchResetBytes), "reset byte"},
+        {addresses::Value::Fsr2DispatchParitySite,
+            bytes(addresses::kFsr2DispatchParityBytes), "parity/LockStatus"},
         {addresses::Value::Fsr2DispatchUpscaledSite,
-            addresses::kFsr2DispatchUpscaled501Bytes,
-            sizeof(addresses::kFsr2DispatchUpscaled501Bytes), "InternalUpscaled"},
-        {addresses::Value::Fsr2DispatchLumaSite, addresses::kFsr2DispatchLuma501Bytes,
-            sizeof(addresses::kFsr2DispatchLuma501Bytes), "LumaHistory"},
+            bytes(addresses::kFsr2DispatchUpscaledBytes), "InternalUpscaled"},
+        {addresses::Value::Fsr2DispatchLumaSite,
+            bytes(addresses::kFsr2DispatchLumaBytes), "LumaHistory"},
         {addresses::Value::Fsr2DispatchFrameIndexSite,
-            addresses::kFsr2DispatchFrameIndex501Bytes,
-            sizeof(addresses::kFsr2DispatchFrameIndex501Bytes), "frame index"},
+            bytes(addresses::kFsr2DispatchFrameIndexBytes), "frame index"},
         {addresses::Value::Fsr2DispatchCounterSite,
-            addresses::kFsr2DispatchCounter501Bytes,
-            sizeof(addresses::kFsr2DispatchCounter501Bytes), "counter"},
+            bytes(addresses::kFsr2DispatchCounterBytes), "counter"},
         {addresses::Value::RenderTargetReleaseFunction,
-            addresses::kRenderTargetRelease501Bytes,
-            sizeof(addresses::kRenderTargetRelease501Bytes), "render target release"},
+            bytes(addresses::kRenderTargetReleaseBytes), "render target release"},
         {addresses::Value::RenderTargetCreateFunction,
-            addresses::kRenderTargetCreate501Bytes,
-            sizeof(addresses::kRenderTargetCreate501Bytes), "render target create"},
+            bytes(addresses::kRenderTargetCreateBytes), "render target create"},
         {addresses::Value::RenderTargetIdStoreSite,
-            addresses::kRenderTargetIdStore501Bytes,
-            sizeof(addresses::kRenderTargetIdStore501Bytes), "texture id store"},
+            bytes(addresses::kRenderTargetIdStoreBytes), "texture id store"},
     };
     for (const auto& site : sites) {
-        if (!matches(at(site.site), site.bytes, site.size)) {
+        if (!matches(at(site.site), site.bytes)) {
             return site.name;
         }
     }
@@ -48227,8 +48098,8 @@ const char* resolve_remaster_fsr2_builtin_path(const uint8_t* dispatch) {
         return "render target size";
     }
     int32_t disp{};
-    memcpy(&disp, dispatch + kFlagDisp, sizeof(disp));
-    g_engine_fsr_builtin_flag = dispatch + kFlagDisp + 5 + disp;
+    memcpy(&disp, dispatch + flag_disp, sizeof(disp));
+    g_engine_fsr_builtin_flag = dispatch + flag_disp + 5 + disp;
     g_engine_render_target_vtable = vtable;
     g_engine_render_target_release = reinterpret_cast<EngineRenderTargetVirtual>(release);
     g_engine_render_target_create = reinterpret_cast<EngineRenderTargetVirtual>(create);
@@ -48527,11 +48398,13 @@ void install_remaster_gui_fade_fill_hook() {
     }
     const auto build = running_game_build();
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    auto code_matches = [module](uintptr_t rva, const uint8_t* bytes,
-                                 size_t size) {
-        return module != nullptr && rva != 0 &&
-            addresses::signature_matches(
-                module + rva, addresses::Signature{bytes, size});
+    const auto code_matches = [module](uintptr_t rva, addresses::Signature bytes) {
+        return module != nullptr && rva != 0 && bytes.size != 0 &&
+            addresses::signature_matches(module + rva, bytes);
+    };
+    // The bytes of a call that ends at |return_rva|.
+    const auto call_matches = [&](uintptr_t return_rva, addresses::Signature bytes) {
+        return return_rva > bytes.size && code_matches(return_rva - bytes.size, bytes);
     };
     const uintptr_t amount_test =
         addresses::value(build, addresses::Value::GuiFadeAmountTest);
@@ -48541,22 +48414,17 @@ void install_remaster_gui_fade_fill_hook() {
         addresses::value(build, addresses::Value::FadeObjectFillReturn);
     // The call bytes encode the call target, so they also prove that each
     // return address belongs to a call of GuiFillRect.
-    if (!code_matches(amount_test, addresses::kGuiFadeAmountTest501Bytes,
-            sizeof(addresses::kGuiFadeAmountTest501Bytes)) ||
-        !code_matches(gui_return != 0
-                ? gui_return - sizeof(addresses::kGuiFadeFillCall501Bytes) : 0,
-            addresses::kGuiFadeFillCall501Bytes,
-            sizeof(addresses::kGuiFadeFillCall501Bytes))) {
+    if (!code_matches(amount_test,
+            addresses::at(build, addresses::kGuiFadeAmountTestBytes)) ||
+        !call_matches(gui_return, addresses::at(build, addresses::kGuiFadeFillCallBytes))) {
         log_line("HUD fade fill hook disabled: GUI-pass fade site mismatch "
             "amount_test=0x%llX return=0x%llX",
             static_cast<unsigned long long>(amount_test),
             static_cast<unsigned long long>(gui_return));
         return;
     }
-    const bool object_site = code_matches(object_return != 0
-            ? object_return - sizeof(addresses::kFadeObjectFillCall501Bytes) : 0,
-        addresses::kFadeObjectFillCall501Bytes,
-        sizeof(addresses::kFadeObjectFillCall501Bytes));
+    const bool object_site = call_matches(object_return,
+        addresses::at(build, addresses::kFadeObjectFillCallBytes));
     auto* target = engine_function_target(addresses::Function::GuiFillRect);
     if (target == nullptr) {
         log_line("HUD fade fill hook disabled: GuiFillRect unavailable");
@@ -48810,34 +48678,35 @@ void install_remaster_pair_temporal_hooks() {
         return;
     }
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
-        module == nullptr) {
+    const auto build = running_game_build();
+    if (!w3vr::game_build::is_remaster(build) || module == nullptr) {
         log_line("Pair jitter/noise off: build mismatch");
         return;
     }
-    const auto code_matches = [module](uintptr_t rva, const uint8_t* bytes,
-                                  size_t size) {
-        return addresses::signature_matches(
-            module + rva, addresses::Signature{bytes, size});
+    const auto code_matches = [module](uintptr_t rva, addresses::Signature bytes) {
+        return rva != 0 && bytes.size != 0 &&
+            addresses::signature_matches(module + rva, bytes);
     };
     if (g_config.remaster_pair_jitter && g_engine_temporal_jitter == nullptr) {
-        auto* generator = module + addresses::kTemporalJitterGenerator501Rva;
-        auto* current = module + addresses::kTemporalJitterCurrentCall501Rva;
-        auto* previous = module + addresses::kTemporalJitterPreviousCall501Rva;
-        const bool generator_matches = code_matches(
-            addresses::kTemporalJitterGenerator501Rva,
-            addresses::kTemporalJitterGenerator501Bytes,
-            sizeof(addresses::kTemporalJitterGenerator501Bytes));
-        const bool current_matches = code_matches(
-            addresses::kTemporalJitterCurrentSite501Rva,
-            addresses::kTemporalJitterCurrentSite501Bytes,
-            sizeof(addresses::kTemporalJitterCurrentSite501Bytes)) &&
+        const uintptr_t generator_rva =
+            addresses::at(build, addresses::kTemporalJitterGeneratorRva);
+        const uintptr_t current_rva =
+            addresses::at(build, addresses::kTemporalJitterCurrentCallRva);
+        const uintptr_t previous_rva =
+            addresses::at(build, addresses::kTemporalJitterPreviousCallRva);
+        auto* generator = module + generator_rva;
+        auto* current = module + current_rva;
+        auto* previous = module + previous_rva;
+        const bool generator_matches = code_matches(generator_rva,
+            addresses::at(build, addresses::kTemporalJitterGeneratorBytes));
+        const bool current_matches = current_rva != 0 && code_matches(
+            addresses::at(build, addresses::kTemporalJitterCurrentSiteRva),
+            addresses::at(build, addresses::kTemporalJitterCurrentSiteBytes)) &&
             w3vr::call_site_hook::call_destination(current) ==
                 reinterpret_cast<uintptr_t>(generator);
-        const bool previous_matches = code_matches(
-            addresses::kTemporalJitterPreviousSite501Rva,
-            addresses::kTemporalJitterPreviousSite501Bytes,
-            sizeof(addresses::kTemporalJitterPreviousSite501Bytes)) &&
+        const bool previous_matches = previous_rva != 0 && code_matches(
+            addresses::at(build, addresses::kTemporalJitterPreviousSiteRva),
+            addresses::at(build, addresses::kTemporalJitterPreviousSiteBytes)) &&
             w3vr::call_site_hook::call_destination(previous) ==
                 reinterpret_cast<uintptr_t>(generator);
         void* previous_original{};
@@ -48864,19 +48733,19 @@ void install_remaster_pair_temporal_hooks() {
     }
     if (g_config.remaster_pair_noise) {
         const bool gtao_matches = code_matches(
-            addresses::kGtaoNoiseReadContext501Rva,
-            addresses::kGtaoNoiseReadContext501Bytes,
-            sizeof(addresses::kGtaoNoiseReadContext501Bytes));
+            addresses::at(build, addresses::kGtaoNoiseReadContextRva),
+            addresses::at(build, addresses::kGtaoNoiseReadContextBytes)) &&
+            addresses::at(build, addresses::kGtaoNoiseReadRva) != 0;
         const bool shadow_matches = code_matches(
-            addresses::kScreenShadowNoiseReadContext501Rva,
-            addresses::kScreenShadowNoiseReadContext501Bytes,
-            sizeof(addresses::kScreenShadowNoiseReadContext501Bytes));
+            addresses::at(build, addresses::kScreenShadowNoiseReadContextRva),
+            addresses::at(build, addresses::kScreenShadowNoiseReadContextBytes)) &&
+            addresses::at(build, addresses::kScreenShadowNoiseReadRva) != 0;
         // Set before any stub can run.
         g_pair_noise_active = true;
         const bool gtao = gtao_matches && install_frame_noise_read_stub(
-            module + addresses::kGtaoNoiseRead501Rva, true);
+            module + addresses::at(build, addresses::kGtaoNoiseReadRva), true);
         const bool shadow = shadow_matches && install_frame_noise_read_stub(
-            module + addresses::kScreenShadowNoiseRead501Rva, false);
+            module + addresses::at(build, addresses::kScreenShadowNoiseReadRva), false);
         log_line("Pair noise gtao=%d (code %d) screen_shadows=%d (code %d)",
             gtao ? 1 : 0, gtao_matches ? 1 : 0, shadow ? 1 : 0,
             shadow_matches ? 1 : 0);
@@ -48918,23 +48787,14 @@ void log_pair_temporal_census_locked(uint64_t window_presents) {
 
 // Collector init (from kaarele's [FEATURE:REMASTER-LOCAL-LIGHTS 2/2], reduced
 // to what remaster_pair_previous_transforms needs; the local-light hooks are
-// not in this fork): 0x01BF84D0 assigns the render's frame index (+0xB0).
-constexpr uint8_t kRemaster501CollectorInitBytes[] = {
-    0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x48, 0x20, 0x55, 0x48, 0x81, 0xEC, 0x90,
-    0x00, 0x00, 0x00, 0x48, 0x89, 0x70, 0x10, 0x49, 0x8B, 0xE8, 0x48, 0x89};
-// Collector init: mov eax,[scene+0x1B8]; mov [collector+0xB0],eax.
-constexpr uintptr_t kRemaster501CollectorFrameIndexRva = 0x01BF85B6;
-constexpr uint8_t kRemaster501CollectorFrameIndexBytes[] = {
-    0x8B, 0x85, 0xB8, 0x01, 0x00, 0x00, 0x41, 0x89, 0x86, 0xB0, 0x00, 0x00, 0x00};
-
+// not in this fork) assigns the render's frame index (+0xB0); its code and the
+// transform writers' are kCollectorInit etc. in engine_addresses.h.
 struct RemasterLocalLightHook {
     const char* name;
-    uintptr_t rva;
-    const uint8_t* signature;
-    size_t signature_size;
+    const w3vr::engine_addresses::PerRemaster<w3vr::engine_addresses::CodeSite>* site;
 };
 constexpr RemasterLocalLightHook kRemasterCollectorInitHook{"CollectorInit",
-    0x01BF84D0, kRemaster501CollectorInitBytes, sizeof(kRemaster501CollectorInitBytes)};
+    &w3vr::engine_addresses::kCollectorInit};
 
 using EngineCollectorInitFn = void(__fastcall*)(void*, void*, void*, void*, uintptr_t);
 EngineCollectorInitFn g_engine_collector_init{};
@@ -48955,16 +48815,17 @@ void log_local_light_line(const char* fmt, ...) {
 
 bool install_remaster_local_light_hook(uint8_t* module,
     const RemasterLocalLightHook& hook, void* detour, void** original) {
-    auto* target = module + hook.rva;
-    if (memcmp(target, hook.signature, hook.signature_size) != 0) {
+    const auto site = w3vr::engine_addresses::at(running_game_build(), *hook.site);
+    if (!w3vr::engine_addresses::site_matches(module, site)) {
         log_local_light_line("LL %s signature mismatch at RVA 0x%llX; left vanilla",
-            hook.name, static_cast<unsigned long long>(hook.rva));
+            hook.name, static_cast<unsigned long long>(site.rva));
         return false;
     }
+    auto* target = module + site.rva;
     if (MH_CreateHook(target, detour, original) == MH_OK &&
         MH_EnableHook(target) == MH_OK) {
         log_local_light_line("LL %s hooked target=%p bytes=%zu", hook.name, target,
-            hook.signature_size);
+            site.bytes.size);
         return true;
     }
     *original = nullptr;
@@ -48989,26 +48850,12 @@ bool install_remaster_local_light_hook(uint8_t* module,
 // still marked valid for the first render (+0xC0 == first index) is marked
 // valid for this render too. Each recorded proxy holds a reference (+0x8,
 // released through vtable +0x10) until then.
-constexpr uint8_t kRemaster501ProxyRelinkTransformBytes[] = {
-    0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00, 0xFF, 0xC0, 0x89, 0x81, 0xC0, 0x00,
-    0x00, 0x00, 0x8B, 0x41, 0x40, 0x89, 0x81, 0x80, 0x00, 0x00, 0x00};
-constexpr uint8_t kRemaster501ProxyUpdateTransformBytes[] = {
-    0x48, 0x83, 0xEC, 0x58, 0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00, 0xFF, 0xC0,
-    0x89, 0x81, 0xC0, 0x00, 0x00, 0x00, 0x8B, 0x41, 0x40, 0x89, 0x81, 0x80,
-    0x00, 0x00, 0x00};
-constexpr uint8_t kRemaster501DecalUpdateTransformBytes[] = {
-    0x40, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x8B, 0x81, 0xEC, 0x00, 0x00, 0x00,
-    0x48, 0x8B, 0xD9, 0xFF, 0xC0, 0x89, 0x81, 0xC0, 0x00, 0x00, 0x00, 0x8B,
-    0x41, 0x40, 0x89, 0x81, 0x80, 0x00};
 constexpr RemasterLocalLightHook kRemasterProxyRelinkTransformHook{
-    "ProxyRelinkTransform", 0x01D46670, kRemaster501ProxyRelinkTransformBytes,
-    sizeof(kRemaster501ProxyRelinkTransformBytes)};
+    "ProxyRelinkTransform", &w3vr::engine_addresses::kProxyRelinkTransform};
 constexpr RemasterLocalLightHook kRemasterProxyUpdateTransformHook{
-    "ProxyUpdateTransform", 0x01D46AA0, kRemaster501ProxyUpdateTransformBytes,
-    sizeof(kRemaster501ProxyUpdateTransformBytes)};
+    "ProxyUpdateTransform", &w3vr::engine_addresses::kProxyUpdateTransform};
 constexpr RemasterLocalLightHook kRemasterDecalUpdateTransformHook{
-    "DecalUpdateTransform", 0x01CF5A10, kRemaster501DecalUpdateTransformBytes,
-    sizeof(kRemaster501DecalUpdateTransformBytes)};
+    "DecalUpdateTransform", &w3vr::engine_addresses::kDecalUpdateTransform};
 constexpr size_t kProxyPreviousValidOffset = 0xC0;
 constexpr size_t kProxyRefCountOffset = 0x08;
 constexpr size_t kPairMovedProxyCap = 16384;
@@ -49175,18 +49022,19 @@ void install_remaster_pair_previous_hooks() {
         g_pair_previous_transforms_active) {
         return;
     }
+    namespace addresses = w3vr::engine_addresses;
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    if (running_game_build() != w3vr::game_build::Build::Remaster501 ||
+    const auto build = running_game_build();
+    if (!w3vr::game_build::is_remaster(build) ||
         module == nullptr || mode3_aer_presentation_active()) {
-        log_local_light_line("Pair previous transforms off: needs 5.01 strict Stereo");
+        log_local_light_line("Pair previous transforms off: needs 5.x strict Stereo");
         return;
     }
     // kaarele checks his local-light layout probes here; this fork checks the
     // one the collector detour reads (the frame index at collector +0xB0).
     if (g_engine_collector_init == nullptr &&
-        (memcmp(module + kRemaster501CollectorFrameIndexRva,
-             kRemaster501CollectorFrameIndexBytes,
-             sizeof(kRemaster501CollectorFrameIndexBytes)) != 0 ||
+        (!addresses::site_matches(module,
+             addresses::at(build, addresses::kCollectorFrameIndex)) ||
             !install_remaster_local_light_hook(module, kRemasterCollectorInitHook,
                 reinterpret_cast<void*>(&hook_remaster_collector_init),
                 reinterpret_cast<void**>(&g_engine_collector_init)))) {
@@ -49197,8 +49045,7 @@ void install_remaster_pair_previous_hooks() {
         &kRemasterProxyRelinkTransformHook, &kRemasterProxyUpdateTransformHook,
         &kRemasterDecalUpdateTransformHook};
     for (size_t i = 0; i < 3; ++i) {
-        if (memcmp(module + hooks[i]->rva, hooks[i]->signature,
-                hooks[i]->signature_size) != 0) {
+        if (!addresses::site_matches(module, addresses::at(build, *hooks[i]->site))) {
             log_local_light_line("Pair previous transforms off: %s signature mismatch",
                 hooks[i]->name);
             return;
@@ -65380,6 +65227,7 @@ enum class RemasterSlWineBypass : int {
 };
 std::atomic<int> g_remaster_sl_wine_bypass{
     static_cast<int>(RemasterSlWineBypass::Off)};
+std::atomic<uintptr_t> g_remaster_sl_wine_gate_rva{};
 
 void install_remaster_streamline_wine_bypass() {
     wchar_t ini_path[MAX_PATH]{};
@@ -65417,21 +65265,19 @@ void install_remaster_streamline_wine_bypass() {
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
     const auto build = w3vr::game_build::identify(
         nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage);
-    if (build != w3vr::game_build::Build::Remaster501) {
+    namespace addresses = w3vr::engine_addresses;
+    if (!w3vr::game_build::is_remaster(build)) {
         g_remaster_sl_wine_bypass.store(static_cast<int>(RemasterSlWineBypass::OtherBuild));
         return;
     }
-    // call [GetProcAddress]; test rax,rax; jne +0x42; cmp [rip+..], r13
-    static constexpr uint8_t kContext[] = {
-        0xFF, 0x15, 0x68, 0x3F, 0xE1, 0x00, 0x48, 0x85, 0xC0,
-        0x75, 0x42, 0x4C, 0x39, 0x2D, 0x74, 0xF5, 0xCD, 0x03};
-    constexpr uintptr_t kContextRva = 0x01B788C2;
-    constexpr size_t kJumpOffset = 9;
-    uint8_t* context = image + kContextRva;
-    if (std::memcmp(context, kContext, sizeof(kContext)) != 0) {
+    const auto site = addresses::at(build, addresses::kStreamlineWineGate);
+    constexpr size_t kJumpOffset = addresses::kStreamlineWineGateJumpOffset;
+    g_remaster_sl_wine_gate_rva.store(site.rva + kJumpOffset);
+    if (!addresses::site_matches(image, site)) {
         g_remaster_sl_wine_bypass.store(static_cast<int>(RemasterSlWineBypass::BytesMismatch));
         return;
     }
+    uint8_t* context = image + site.rva;
     DWORD old_protect = 0;
     if (!VirtualProtect(context + kJumpOffset, 2, PAGE_EXECUTE_READWRITE, &old_protect)) {
         g_remaster_sl_wine_bypass.store(static_cast<int>(RemasterSlWineBypass::ProtectFailed));
@@ -65448,8 +65294,9 @@ void log_remaster_streamline_wine_bypass() {
     static constexpr const char* kNames[] = {
         "off", "patched", "other_build", "bytes_mismatch", "protect_failed"};
     const int result = g_remaster_sl_wine_bypass.load();
-    log_line("Remaster Streamline Wine gate bypass=%s rva=0x1B788CB",
-        result >= 0 && result < 5 ? kNames[result] : "unknown");
+    log_line("Remaster Streamline Wine gate bypass=%s rva=0x%llX",
+        result >= 0 && result < 5 ? kNames[result] : "unknown",
+        static_cast<unsigned long long>(g_remaster_sl_wine_gate_rva.load()));
 }
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, void* reserved) {
