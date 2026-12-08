@@ -1247,3 +1247,40 @@ major version, so 5.01c counts as Remastered without changes. 4.04 not run (only
 build checks changed from `== Remaster501` to `is_remaster()`).
 
 Open: headset check on 5.01c; 5.02.
+
+## 2026-12-08: game version 5.02 (#34)
+
+5.02 (`witcher3.exe` 5.0.0.1145604) is a real port, not a hotfix. 5f7dc36 first moves the
+Remaster layout offsets that were literals in `dxgi_proxy.cpp` (view basis, projection and
+temporal matrix, frame_data counters, mip-bias fields, FSR2 history targets, the sun-shadow layout)
+into the value table; 5.01 null-HMD run unchanged. 82a42dd adds `Build::Remaster502` and the third
+column. Functions were mapped by whole-exe function matching and instruction alignment; layout
+values from the displacements of the matched instructions:
+
+- views grew from 0x5E0 to 0x660 bytes; [0x200, 0x4D0) moved down by 0x40 (basis, projection,
+  temporal matrix, centre block), [0x4E0, ...) by 0x50 (temporal camera record);
+- frame_data fields from 0xBE0 on moved by +0x100 (input extent, counters, mip bias), the shadow
+  block by +0x290, the sun by +0x280, the ray reconstruction flag to 0xF9D4;
+- DLSS state fields +0x10; the FSR2 render-target table one entry later; shadow set entries
+  0x1360 bytes;
+- ViewRebuild and RenderSceneSetup are the same code with other register allocation and a larger
+  stack frame (scene descriptor read up to about +0xF9B4).
+
+Three code checks are documented gaps (`kKnownGaps`), the code that needs them stays off on 5.02:
+TemporalCameraBuild (rewritten into a field copy; DLSS per eye runs without per-eye temporal camera
+records), the screen-shadow noise read (counter loaded through rsi; GTAO noise is still paired) and
+the Streamline Wine gate (rebuilt). Address check: 77/77 on 5.01 and 5.01c, 74/74 on 5.02.
+
+5.02 recompiled almost every shader (64 of 328 hashes unchanged). fcdc18d adds 5.02 hashes for the
+ten fingerprints that have a structural match (terrain, distant trees, near fronds, HUD composite);
+real smoke and the aim probe stay unknown.
+
+Headless null-HMD runs on 5.02 (Continue script): V5 (address column only) reached gameplay in
+stereo with hooks as on 5.01 apart from the gaps; shader census 0/29, bytecode dumped and matched.
+V6 (both commits) passed: 14/14 captures, stereo, census 10/29 as on 5.01, sun-shadow pair reuse
+and pair jitter active. GameInput works on 5.02 (the flat run with release .6 had no GameInput hook
+only because the build was unknown).
+
+Open: headset check on 5.02 (HUD lock, cinema, FSR/DLSS per eye, shadows), 4.04 regression run,
+mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
+`HdrPerformanceModeEnabled`, `RenderSettingsVersion` and others).
