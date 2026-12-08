@@ -37,8 +37,10 @@ as a runtime dependency.
 
 ## Remastered (5.x) status
 
-Remastered support is experimental. It is developed and tested with the GOG release, patch 5.01, on
-an AMD GPU with a Pico 4 over Virtual Desktop. What works and what does not:
+Remastered support is experimental. It supports patches 5.01, 5.01c and 5.02 and is developed and
+tested with the GOG release on an AMD GPU with a Pico 4 over Virtual Desktop. Newer patches are
+detected and the mod stays inactive there until it supports them, so turn off automatic game
+updates. What works and what does not:
 
 - Third-person gameplay in Stereo mode with correct 3D depth, HUD, menus, loading screens, combat,
   horse riding and cutscenes.
@@ -160,7 +162,7 @@ The ForceDLAA parameter-query and resolution-override approach is adapted from
 ## Requirements
 
 - The Witcher 3 Next-Gen (2022), v4.0.4, DirectX 12 version, or The Witcher 3 Remastered, patch
-  5.01 (experimental, see [Remastered (5.x) status](#remastered-5x-status))
+  5.01, 5.01c or 5.02 (experimental, see [Remastered (5.x) status](#remastered-5x-status))
 - A working OpenXR runtime for your headset
 - A mouse and keyboard or gamepad
 - Windows 10 or Windows 11
@@ -199,7 +201,7 @@ Back up any files you have edited manually before installing a new release.
 On Linux the Windows launcher is replaced by `linux/w3vr-linux.py` (Python 3, standard library only),
 and `dxgi.dll` is built with clang-cl ([linux/BUILD-LINUX.md](linux/BUILD-LINUX.md)). Both come from
 [kaarele/witcher3-remastered-vr](https://github.com/kaarele/witcher3-remastered-vr) and are being taken
-over feature by feature; on Remastered 5.01 `configure` offers FXAA, FSR per eye (`--aa fsr`) or
+over feature by feature; on Remastered 5.x `configure` offers FXAA, FSR per eye (`--aa fsr`) or
 DLSS per eye on NVIDIA (`--aa dlss`).
 Steam and Heroic (GOG) are supported. Short version, from a checkout of this repository
 with the headset connected to the OpenXR runtime (WiVRn is tested):
