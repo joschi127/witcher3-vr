@@ -890,6 +890,40 @@ enum class Value : size_t {
     GuiFadeAmountTest,            // RVA of the GUI pass's fade-amount test (5.01 only)
     GuiFadeFillReturn,            // return address of the fill-rect call drawing the GUI-pass fade
     FadeObjectFillReturn,         // return address of the fill-rect call in the standalone fade draw
+    // View layout (float indices into a REDengine view, shared by 4.04 and 5.x code)
+    ViewBasisIndex,               // camera right/forward/up rows (12 floats)
+    ViewProjectionIndex,          // view-to-clip matrix (16 floats)
+    ViewTemporalMatrixIndex,      // temporal (jittered) view-projection matrix (16 floats)
+    // frame_data (the DLSS functions' second argument) on 5.x
+    FrameDataRenderCounter,       // u32 render counter (+1 per engine render)
+    FrameDataFrameIndex,          // u32 frame index
+    FrameDataMipBiasRenderHeight, // u32 render height the texture LOD bias uses
+    FrameDataMipBiasOutputHeight, // u32 output height the texture LOD bias uses
+    FrameDataMipBiasSkip,         // byte: LOD bias left to the caller
+    // CRenderSurfaces target index of the first built-in FSR 2 history target
+    // (LockStatus1; then LockStatus2, InternalUpscaled1/2 and, two further,
+    // LumaHistory)
+    Fsr2HistoryTargetBase,
+    // Sun-shadow pair reuse (5.x): cascade collector, cascade set, SpeedTree
+    // scene object and the frame's shadow block
+    ShadowCollectorFrame,
+    ShadowCollectorActive,
+    ShadowCollectorSet,
+    ShadowCollectorSceneObject,
+    ShadowSetCount,
+    ShadowSetFrusta,
+    ShadowSetEntry,
+    ShadowSetEntryStride,
+    ShadowSetEntryFit,
+    ShadowSetParity,
+    ShadowSceneObjectFrusta,
+    ShadowSceneObjectCount,
+    ShadowFrameFar,
+    ShadowFrameSun,
+    ShadowFrameSplit,
+    ShadowFrameCascadeParams,
+    ShadowFrameEnabled,
+    ShadowFrameCasterFlags,
     Count,
 };
 
@@ -995,6 +1029,44 @@ inline constexpr ValueEntry kValues[] = {
     {"GuiFadeAmountTest", 0, {{0x01C26DE4, 0x01C269A4}}},
     {"GuiFadeFillReturn", 0, {{0x01C26F23, 0x01C26AE3}}},
     {"FadeObjectFillReturn", 0, {{0x01C0B94D, 0x01C0B50D}}},
+    // View: the right/forward/up rows at byte +0x280 and the view-to-clip
+    // matrix at +0x200 (ViewRebuild writes both), the temporal matrix at +0x3C0.
+    {"ViewBasisIndex", 0xA0, {{0xA0, 0xA0}}},
+    {"ViewProjectionIndex", 0x80, {{0x80, 0x80}}},
+    {"ViewTemporalMatrixIndex", 0xF0, {{0xF0, 0xF0}}},
+    // DLSS input prepare compares the counter (0x01B7F571) and the constants
+    // builder the frame index (0x01B80344) with the state's guards. The LOD bias
+    // (kDlssMipBias501Bytes) reads +0xBE0/+0xBE8 and tests +0xBEC.
+    {"FrameDataRenderCounter", 0, {{0xC40, 0xC40}}},
+    {"FrameDataFrameIndex", 0, {{0xC44, 0xC44}}},
+    {"FrameDataMipBiasRenderHeight", 0, {{0xBE0, 0xBE0}}},
+    {"FrameDataMipBiasOutputHeight", 0, {{0xBE8, 0xBE8}}},
+    {"FrameDataMipBiasSkip", 0, {{0xBEC, 0xBEC}}},
+    // Table at RenderSurfacesTargets: 0x30 + 0x5A * 8 = 0x300, the LockStatus
+    // read at Fsr2DispatchParitySite.
+    {"Fsr2HistoryTargetBase", 0, {{0x5A, 0x5A}}},
+    // Shadow layout: see the [OPT:REMASTER-SHADOW-PAIR-REUSE] notes in
+    // dxgi_proxy.cpp and kShadowFitCode etc. above. A set entry is 0x30 bytes
+    // of header, three views (0x5E0 each on 5.01) and 0x10 bytes; the parity
+    // byte follows the four entries.
+    {"ShadowCollectorFrame", 0, {{0x10, 0x10}}},
+    {"ShadowCollectorActive", 0, {{0xCA, 0xCA}}},
+    {"ShadowCollectorSet", 0, {{0x100, 0x100}}},
+    {"ShadowCollectorSceneObject", 0, {{0x4EE8, 0x4EE8}}},
+    {"ShadowSetCount", 0, {{0x8, 0x8}}},
+    {"ShadowSetFrusta", 0, {{0x20, 0x20}}},
+    {"ShadowSetEntry", 0, {{0x520, 0x520}}},
+    {"ShadowSetEntryStride", 0, {{0x11E0, 0x11E0}}},
+    {"ShadowSetEntryFit", 0, {{0x30, 0x30}}},
+    {"ShadowSetParity", 0, {{0x4CA0, 0x4CA0}}},
+    {"ShadowSceneObjectFrusta", 0, {{0x1C0, 0x1C0}}},
+    {"ShadowSceneObjectCount", 0, {{0x6C0, 0x6C0}}},
+    {"ShadowFrameFar", 0, {{0x44, 0x44}}},
+    {"ShadowFrameSun", 0, {{0xEFB0, 0xEFB0}}},
+    {"ShadowFrameSplit", 0, {{0xF548, 0xF548}}},
+    {"ShadowFrameCascadeParams", 0, {{0xF59C, 0xF59C}}},
+    {"ShadowFrameEnabled", 0, {{0xF5E4, 0xF5E4}}},
+    {"ShadowFrameCasterFlags", 0, {{0xF628, 0xF628}}},
 };
 static_assert(sizeof(kValues) / sizeof(kValues[0]) == static_cast<size_t>(Value::Count));
 

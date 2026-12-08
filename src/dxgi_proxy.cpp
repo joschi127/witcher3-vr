@@ -33837,6 +33837,35 @@ size_t engine_view_centre() {
     return index != 0 ? index : 0x100;
 }
 
+// View-array float index |fallback| holds on 4.04 and 5.01, or the running
+// build's index when the view layout moved it (5.02).
+size_t engine_view_index(w3vr::engine_addresses::Value which, size_t fallback) {
+    const auto index = static_cast<size_t>(
+        w3vr::engine_addresses::value(running_game_build(), which));
+    return index != 0 ? index : fallback;
+}
+
+// Camera right (k = 0..2), forward (4..6) and up (8..10) rows of a view.
+size_t view_basis(size_t k) {
+    static const size_t index = engine_view_index(
+        w3vr::engine_addresses::Value::ViewBasisIndex, 0xA0);
+    return index + k;
+}
+
+// First float of a view's view-to-clip matrix.
+size_t engine_view_projection() {
+    static const size_t index = engine_view_index(
+        w3vr::engine_addresses::Value::ViewProjectionIndex, 0x80);
+    return index;
+}
+
+// First float of a view's temporal (jittered) view-projection matrix.
+size_t engine_view_temporal_matrix() {
+    static const size_t index = engine_view_index(
+        w3vr::engine_addresses::Value::ViewTemporalMatrixIndex, 0x3C0 / sizeof(float));
+    return index;
+}
+
 // Frame-data layout value on the running build (0 = unknown there).
 size_t engine_frame_offset(w3vr::engine_addresses::Value which) {
     return static_cast<size_t>(
@@ -38880,7 +38909,7 @@ void capture_engine_original_temporal_matrix(float* view, uint64_t present) {
         !safe_rebuild_shadow_view(shadow.data())) {
         return;
     }
-    constexpr size_t kTemporalMatrixFloatOffset = 0x3C0 / sizeof(float);
+    const size_t kTemporalMatrixFloatOffset = engine_view_temporal_matrix();
     const int routed_eye = g_engine_factory_eye >= 0
         ? g_engine_factory_eye
         : g_engine_render_eye;
@@ -38946,7 +38975,7 @@ void capture_engine_corrected_temporal_matrix(
     const XrVector3f& hmd_position,
     const std::array<float, 12>& base_camera,
     w3vr::mode3_transport::AfwPixelProjection actual_producer) {
-    constexpr size_t kTemporalMatrixFloatOffset = 0x3C0 / sizeof(float);
+    const size_t kTemporalMatrixFloatOffset = engine_view_temporal_matrix();
     std::array<float, 16> matrix{};
     if (view == nullptr || !safe_copy_engine_view_snapshot(
             view + kTemporalMatrixFloatOffset, matrix.data(), sizeof(matrix))) {
@@ -39012,14 +39041,14 @@ void capture_engine_corrected_temporal_matrix(
     pair.base_camera = base_camera;
     pair.corrected_camera = {
         view[0], view[1], view[2],
-        view[0xA0], view[0xA1], view[0xA2],
-        view[0xA8], view[0xA9], view[0xAA],
-        view[0xA4], view[0xA5], view[0xA6]};
+        view[view_basis(0)], view[view_basis(1)], view[view_basis(2)],
+        view[view_basis(8)], view[view_basis(9)], view[view_basis(10)],
+        view[view_basis(4)], view[view_basis(5)], view[view_basis(6)]};
     const float corrected_position[3] = {view[0], view[1], view[2]};
     const float corrected_basis[3][3] = {
-        {view[0xA0], view[0xA1], view[0xA2]},
-        {view[0xA8], view[0xA9], view[0xAA]},
-        {view[0xA4], view[0xA5], view[0xA6]}};
+        {view[view_basis(0)], view[view_basis(1)], view[view_basis(2)]},
+        {view[view_basis(8)], view[view_basis(9)], view[view_basis(10)]},
+        {view[view_basis(4)], view[view_basis(5)], view[view_basis(6)]}};
     const float* base_position = base_camera.data();
     const float* base_basis[3] = {
         base_camera.data() + 3,
@@ -39099,7 +39128,7 @@ bool prepare_full_vr_frame_camera(
     }
 
     constexpr size_t kPrimaryCameraOffset = 0x20;
-    constexpr size_t kTemporalMatrixFloatOffset = 0x3C0 / sizeof(float);
+    const size_t kTemporalMatrixFloatOffset = engine_view_temporal_matrix();
     const size_t slot_index =
         (pair_id % (g_engine_temporal_matrix_ring.size() / 2)) * 2 +
         static_cast<size_t>(eye);
@@ -39294,9 +39323,9 @@ bool prepare_full_vr_frame_camera(
 
     const std::array<float, 12> base_camera{
         corrected[0], corrected[1], corrected[2],
-        corrected[0xA0], corrected[0xA1], corrected[0xA2],
-        corrected[0xA8], corrected[0xA9], corrected[0xAA],
-        corrected[0xA4], corrected[0xA5], corrected[0xA6]};
+        corrected[view_basis(0)], corrected[view_basis(1)], corrected[view_basis(2)],
+        corrected[view_basis(8)], corrected[view_basis(9)], corrected[view_basis(10)],
+        corrected[view_basis(4)], corrected[view_basis(5)], corrected[view_basis(6)]};
 
     HmdCameraPoseSnapshot hmd_pose = tagged_hmd_pose;
     if (!hmd_pose.valid) {
@@ -39311,19 +39340,19 @@ bool prepare_full_vr_frame_camera(
         const float local_up = hmd_pose.position_y * position_scale;
         const float local_forward = -hmd_pose.position_z * position_scale;
         const float right_length = sqrtf(
-            corrected[0xA0] * corrected[0xA0] +
-            corrected[0xA1] * corrected[0xA1]);
+            corrected[view_basis(0)] * corrected[view_basis(0)] +
+            corrected[view_basis(1)] * corrected[view_basis(1)]);
         const float forward_length = sqrtf(
-            corrected[0xA4] * corrected[0xA4] +
-            corrected[0xA5] * corrected[0xA5]);
+            corrected[view_basis(4)] * corrected[view_basis(4)] +
+            corrected[view_basis(5)] * corrected[view_basis(5)]);
         const float right_x = right_length > 0.0001f
-            ? corrected[0xA0] / right_length : 1.0f;
+            ? corrected[view_basis(0)] / right_length : 1.0f;
         const float right_y = right_length > 0.0001f
-            ? corrected[0xA1] / right_length : 0.0f;
+            ? corrected[view_basis(1)] / right_length : 0.0f;
         const float forward_x = forward_length > 0.0001f
-            ? corrected[0xA4] / forward_length : 0.0f;
+            ? corrected[view_basis(4)] / forward_length : 0.0f;
         const float forward_y = forward_length > 0.0001f
-            ? corrected[0xA5] / forward_length : 1.0f;
+            ? corrected[view_basis(5)] / forward_length : 1.0f;
         corrected[0] += right_x * local_right + forward_x * local_forward;
         corrected[1] += right_y * local_right + forward_y * local_forward;
         corrected[2] += local_up;
@@ -39410,9 +39439,9 @@ bool prepare_full_vr_frame_camera(
         g_config.engine_factory_stereo_offset != 0.0f &&
         active_stereo_offset != 0.0f && !native_canted_applied) {
         std::array<float, 512> stereo_basis = corrected;
-        const float* stereo_right = corrected.data() + 0xA0;
+        const float* stereo_right = corrected.data() + view_basis(0);
         if (safe_rebuild_shadow_view(stereo_basis.data())) {
-            stereo_right = stereo_basis.data() + 0xA0;
+            stereo_right = stereo_basis.data() + view_basis(0);
         }
         const float offset = active_stereo_offset *
             (eye == 1 ? 0.5f : -0.5f);
@@ -39435,9 +39464,9 @@ bool prepare_full_vr_frame_camera(
         sizeof(corrected_matrix));
     const std::array<float, 12> corrected_camera{
         corrected[0], corrected[1], corrected[2],
-        corrected[0xA0], corrected[0xA1], corrected[0xA2],
-        corrected[0xA8], corrected[0xA9], corrected[0xAA],
-        corrected[0xA4], corrected[0xA5], corrected[0xA6]};
+        corrected[view_basis(0)], corrected[view_basis(1)], corrected[view_basis(2)],
+        corrected[view_basis(8)], corrected[view_basis(9)], corrected[view_basis(10)],
+        corrected[view_basis(4)], corrected[view_basis(5)], corrected[view_basis(6)]};
     for (const float value : corrected_matrix) {
         if (!std::isfinite(value)) {
             return false;
@@ -39592,9 +39621,9 @@ bool prepare_cinema_frame_camera(
     corrected[10] = cinema_projection_aspect;
     const std::array<float, 12> base_camera{
         corrected[0], corrected[1], corrected[2],
-        corrected[0xA0], corrected[0xA1], corrected[0xA2],
-        corrected[0xA8], corrected[0xA9], corrected[0xAA],
-        corrected[0xA4], corrected[0xA5], corrected[0xA6]};
+        corrected[view_basis(0)], corrected[view_basis(1)], corrected[view_basis(2)],
+        corrected[view_basis(8)], corrected[view_basis(9)], corrected[view_basis(10)],
+        corrected[view_basis(4)], corrected[view_basis(5)], corrected[view_basis(6)]};
 
     if (stereo_transport) {
         const float runtime_eye_baseline =
@@ -39608,9 +39637,9 @@ bool prepare_cinema_frame_camera(
         if (g_config.engine_factory_stereo_offset != 0.0f &&
             active_stereo_offset != 0.0f) {
             std::array<float, 512> stereo_basis = corrected;
-            const float* stereo_right = corrected.data() + 0xA0;
+            const float* stereo_right = corrected.data() + view_basis(0);
             if (safe_rebuild_shadow_view(stereo_basis.data())) {
-                stereo_right = stereo_basis.data() + 0xA0;
+                stereo_right = stereo_basis.data() + view_basis(0);
             }
             // [FIX:CINEMA-DEPTH-COHERENCE 2/3] The reused final-frame camera
             // belongs to normal cinema only; apply the same source-baseline
@@ -40405,9 +40434,9 @@ void publish_native_first_person_aim_target(
     }
 
     float direction[3] = {
-        cyclopean_view[0xA4],
-        cyclopean_view[0xA5],
-        cyclopean_view[0xA6]};
+        cyclopean_view[view_basis(4)],
+        cyclopean_view[view_basis(5)],
+        cyclopean_view[view_basis(6)]};
     const float direction_length = sqrtf(
         direction[0] * direction[0] + direction[1] * direction[1] +
         direction[2] * direction[2]);
@@ -41059,9 +41088,9 @@ void select_native_head_camera_clearance_forward(
         candidate[1] = cosf(yaw_radians);
         candidate[2] = 0.0f;
     } else if (valid) {
-        candidate[0] = view[0xA4];
-        candidate[1] = view[0xA5];
-        candidate[2] = view[0xA6];
+        candidate[0] = view[view_basis(4)];
+        candidate[1] = view[view_basis(5)];
+        candidate[2] = view[view_basis(6)];
         for (const float component : candidate) {
             if (!std::isfinite(component)) {
                 valid = false;
@@ -41859,12 +41888,12 @@ void diagnose_first_person_locomotion_state(
         const float up_offset =
             g_config.engine_first_person_camera_up_offset;
         const std::array<float, 3> center{
-            view[0] + view[0xA0] * right_offset +
-                view[0xA4] * forward_offset + view[0xA8] * up_offset,
-            view[1] + view[0xA1] * right_offset +
-                view[0xA5] * forward_offset + view[0xA9] * up_offset,
-            view[2] + view[0xA2] * right_offset +
-                view[0xA6] * forward_offset + view[0xAA] * up_offset};
+            view[0] + view[view_basis(0)] * right_offset +
+                view[view_basis(4)] * forward_offset + view[view_basis(8)] * up_offset,
+            view[1] + view[view_basis(1)] * right_offset +
+                view[view_basis(5)] * forward_offset + view[view_basis(9)] * up_offset,
+            view[2] + view[view_basis(2)] * right_offset +
+                view[view_basis(6)] * forward_offset + view[view_basis(10)] * up_offset};
 
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
@@ -41953,9 +41982,9 @@ void diagnose_first_person_locomotion_state(
             center[0], center[1], center[2],
             delta_x, delta_y, delta_z,
             view[4], view[5], view[6],
-            view[0xA0], view[0xA1], view[0xA2],
-            view[0xA4], view[0xA5], view[0xA6],
-            view[0xA8], view[0xA9], view[0xAA],
+            view[view_basis(0)], view[view_basis(1)], view[view_basis(2)],
+            view[view_basis(4)], view[view_basis(5)], view[view_basis(6)],
+            view[view_basis(8)], view[view_basis(9)], view[view_basis(10)],
             view[7], view[10], executable_stack);
 }
 
@@ -42494,7 +42523,7 @@ void __fastcall hook_engine_view_rebuild(float* view) {
             float pose[20]{};
             float basis[12]{};
             memcpy(pose, view, sizeof(pose));
-            memcpy(basis, view + 0xA0, sizeof(basis));
+            memcpy(basis, view + view_basis(0), sizeof(basis));
             log_line(
                 "Engine view factory present=%llu view=%p pos=%.4f,%.4f,%.4f p3=%.4f "
                 "transform=[%.4f,%.4f,%.4f,%.4f;%.4f,%.4f,%.4f,%.4f;%.4f,%.4f,%.4f,%.4f;%.4f,%.4f,%.4f,%.4f] "
@@ -42984,34 +43013,34 @@ void __fastcall hook_engine_view_rebuild(float* view) {
         // [FIX:FIRST-PERSON-CENTER 1/1] Cancel REDengine's measured
         // open-space orbit vector in all three camera-local axes. This places
         // Mode 2 at the orbit center before HMD, stereo and temporal capture.
-        view[0] += view[0xA0] * right_offset +
-            view[0xA4] * forward_offset + view[0xA8] * up_offset;
-        view[1] += view[0xA1] * right_offset +
-            view[0xA5] * forward_offset + view[0xA9] * up_offset;
-        view[2] += view[0xA2] * right_offset +
-            view[0xA6] * forward_offset + view[0xAA] * up_offset;
+        view[0] += view[view_basis(0)] * right_offset +
+            view[view_basis(4)] * forward_offset + view[view_basis(8)] * up_offset;
+        view[1] += view[view_basis(1)] * right_offset +
+            view[view_basis(5)] * forward_offset + view[view_basis(9)] * up_offset;
+        view[2] += view[view_basis(2)] * right_offset +
+            view[view_basis(6)] * forward_offset + view[view_basis(10)] * up_offset;
         if (camera_mode == 2) {
             // [FIX:FIRST-PERSON-STATE-BRIDGE 4/5] Apply the selected final
             // forward/right/height placement after the common stable pivot.
             const float horizontal_forward_length = sqrtf(
-                view[0xA4] * view[0xA4] + view[0xA5] * view[0xA5]);
+                view[view_basis(4)] * view[view_basis(4)] + view[view_basis(5)] * view[view_basis(5)]);
             const float state_forward =
                 g_first_person_bridge_output_forward.load(
                     std::memory_order_acquire);
             if (horizontal_forward_length > 0.0001f) {
-                view[0] += view[0xA4] / horizontal_forward_length *
+                view[0] += view[view_basis(4)] / horizontal_forward_length *
                     state_forward;
-                view[1] += view[0xA5] / horizontal_forward_length *
+                view[1] += view[view_basis(5)] / horizontal_forward_length *
                     state_forward;
             }
             const float horizontal_right_length = sqrtf(
-                view[0xA0] * view[0xA0] + view[0xA1] * view[0xA1]);
+                view[view_basis(0)] * view[view_basis(0)] + view[view_basis(1)] * view[view_basis(1)]);
             const float state_right =
                 g_first_person_bridge_output_right.load(
                     std::memory_order_acquire);
             if (horizontal_right_length > 0.0001f) {
-                view[0] += view[0xA0] / horizontal_right_length * state_right;
-                view[1] += view[0xA1] / horizontal_right_length * state_right;
+                view[0] += view[view_basis(0)] / horizontal_right_length * state_right;
+                view[1] += view[view_basis(1)] / horizontal_right_length * state_right;
             }
             view[2] += g_first_person_bridge_output_world_z.load(
                 std::memory_order_acquire);
@@ -43113,9 +43142,9 @@ void __fastcall hook_engine_view_rebuild(float* view) {
         }
         base_camera = {
             view[0], view[1], view[2],
-            view[0xA0], view[0xA1], view[0xA2],
-            view[0xA8], view[0xA9], view[0xAA],
-            view[0xA4], view[0xA5], view[0xA6]};
+            view[view_basis(0)], view[view_basis(1)], view[view_basis(2)],
+            view[view_basis(8)], view[view_basis(9)], view[view_basis(10)],
+            view[view_basis(4)], view[view_basis(5)], view[view_basis(6)]};
         base_camera_valid = true;
     }
     if (hmd_scene_camera && !suppress_hmd_camera && g_config.hmd_freelook &&
@@ -43130,17 +43159,17 @@ void __fastcall hook_engine_view_rebuild(float* view) {
             const float local_up = camera_hmd_position_y * position_scale;
             const float local_forward = -camera_hmd_position_z * position_scale;
             const float right_length = sqrtf(
-                view[0xA0] * view[0xA0] + view[0xA1] * view[0xA1]);
+                view[view_basis(0)] * view[view_basis(0)] + view[view_basis(1)] * view[view_basis(1)]);
             const float forward_length = sqrtf(
-                view[0xA4] * view[0xA4] + view[0xA5] * view[0xA5]);
+                view[view_basis(4)] * view[view_basis(4)] + view[view_basis(5)] * view[view_basis(5)]);
             float right_x = right_length > 0.0001f
-                ? view[0xA0] / right_length : 1.0f;
+                ? view[view_basis(0)] / right_length : 1.0f;
             float right_y = right_length > 0.0001f
-                ? view[0xA1] / right_length : 0.0f;
+                ? view[view_basis(1)] / right_length : 0.0f;
             float forward_x = forward_length > 0.0001f
-                ? view[0xA4] / forward_length : 0.0f;
+                ? view[view_basis(4)] / forward_length : 0.0f;
             float forward_y = forward_length > 0.0001f
-                ? view[0xA5] / forward_length : 1.0f;
+                ? view[view_basis(5)] / forward_length : 1.0f;
             const auto position_bridge_state =
                 static_cast<FirstPersonBridgeState>(
                     g_first_person_bridge_state.load(
@@ -43189,7 +43218,7 @@ void __fastcall hook_engine_view_rebuild(float* view) {
             if (post_compensation_position_basis) {
                 // [FIX:POST-COMPENSATION-HMD-POSITION-BASIS] The idle-yaw
                 // ledger changes view[6], but REDengine does not refresh
-                // view[0xA0]/view[0xA4] until the final rebuild. Expanding
+                // view[view_basis(0)]/view[view_basis(4)] until the final rebuild. Expanding
                 // tracked position through those stale axes rotates physical
                 // translation by the actor delta we just removed. V491 fixes
                 // the same ordering defect for stereo separation. HMD
@@ -43496,11 +43525,11 @@ void __fastcall hook_engine_view_rebuild(float* view) {
             // private descriptor first: view[0xA0..] still contains the basis
             // from before HMD yaw/pitch/roll until the real rebuild below.
             std::array<float, 512> stereo_basis_view{};
-            const float* stereo_right = view + 0xA0;
+            const float* stereo_right = view + view_basis(0);
             if (safe_copy_engine_view_snapshot(
                     view, stereo_basis_view.data(), sizeof(stereo_basis_view)) &&
                 safe_rebuild_shadow_view(stereo_basis_view.data())) {
-                stereo_right = stereo_basis_view.data() + 0xA0;
+                stereo_right = stereo_basis_view.data() + view_basis(0);
             }
             // [FIX:CINEMA-DEPTH-COHERENCE 1/3] Normal/F10 cinema uses a
             // configurable fraction of the runtime baseline. Gameplay and
@@ -43749,7 +43778,7 @@ void __fastcall hook_engine_view_rebuild(float* view) {
                 suppress_hmd_camera ? 1 : 0,
                 automatic_full_vr_cutscene ? 1 : 0,
                 view[0], view[1], view[2],
-                view[0xA0], view[0xA1], view[0xA2],
+                view[view_basis(0)], view[view_basis(1)], view[view_basis(2)],
                 view[7], view[10]);
         }
     }
@@ -43776,7 +43805,7 @@ void __fastcall hook_engine_view_rebuild(float* view) {
         static std::atomic<uint64_t> last_projection_probe_present{UINT64_MAX};
         if (last_projection_probe_present.exchange(
                 present, std::memory_order_relaxed) != present) {
-            const auto* projection = view + 0x80;
+            const auto* projection = view + engine_view_projection();
             const auto last_hmd_camera = g_engine_hmd_camera_last_present.load(
                 std::memory_order_relaxed);
             const uint64_t camera_age =
@@ -43817,11 +43846,11 @@ void __fastcall hook_engine_view_rebuild(float* view) {
     if (temporal_scene_camera && g_config.hmd_freelook &&
         g_engine_menu_state.load() == 0) {
         std::array<float, 16> world_marker_projection{};
-        memcpy(world_marker_projection.data(), view + 0x80,
+        memcpy(world_marker_projection.data(), view + engine_view_projection(),
             sizeof(world_marker_projection));
         if (world_marker_camera_valid) {
             const float* marker_projection =
-                world_marker_camera_view.data() + 0x80;
+                world_marker_camera_view.data() + engine_view_projection();
             for (size_t row = 0; row < 4; ++row) {
                 const size_t index = row * 4 + 1;
                 world_marker_projection[index] = marker_projection[index];
@@ -43907,11 +43936,11 @@ void __fastcall hook_engine_view_rebuild(float* view) {
         g_engine_menu_state.load() == 0) {
         __try {
             g_engine_hmd_forward_x.store(
-                cyclopean_authority_view[0xA4]);
+                cyclopean_authority_view[view_basis(4)]);
             g_engine_hmd_forward_y.store(
-                cyclopean_authority_view[0xA5]);
+                cyclopean_authority_view[view_basis(5)]);
             g_engine_hmd_forward_z.store(
-                cyclopean_authority_view[0xA6]);
+                cyclopean_authority_view[view_basis(6)]);
             g_engine_hmd_forward_valid.store(true);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             g_engine_hmd_forward_valid.store(false);
@@ -45376,7 +45405,7 @@ void __fastcall hook_engine_world_vector_to_view_ratio(
             if (safe_rebuild_shadow_view(extrapolated_view.data())) {
                 memcpy(
                     hmd_view_projection.data(),
-                    extrapolated_view.data() + 0x80,
+                    extrapolated_view.data() + engine_view_projection(),
                     sizeof(hmd_view_projection));
                 projection_metadata.present = camera_present;
                 projection_metadata.pair_id = camera_pair;
@@ -45738,8 +45767,12 @@ uintptr_t call_remaster_dlss_per_eye(
     };
     uint32_t frame_index{};
     uint32_t render_counter{};
-    memcpy(&frame_index, frame_bytes + 0xC44, sizeof(frame_index));
-    memcpy(&render_counter, frame_bytes + 0xC40, sizeof(render_counter));
+    memcpy(&frame_index,
+        frame_bytes + engine_frame_offset(addresses::Value::FrameDataFrameIndex),
+        sizeof(frame_index));
+    memcpy(&render_counter,
+        frame_bytes + engine_frame_offset(addresses::Value::FrameDataRenderCounter),
+        sizeof(render_counter));
 
     // [DIAG:REMASTER-DLSS-EYE-CONSTANTS 2/2]
     if (constants_call) {
@@ -45976,9 +46009,6 @@ void install_sl_dlss_preset_hook() {
 // when that is already higher.
 using EngineDlssMipBias = void(__fastcall*)(void*, void*, float*);
 EngineDlssMipBias g_engine_dlss_mip_bias{};
-constexpr size_t kFrameDataMipBiasRenderHeightOffset = 0xBE0;
-constexpr size_t kFrameDataMipBiasOutputHeightOffset = 0xBE8;
-constexpr size_t kFrameDataMipBiasSkipOffset = 0xBEC;
 std::atomic<uint32_t> g_dlss_mip_bias_log_count{};
 
 void __fastcall hook_engine_dlss_mip_bias(void* frame_data, void* settings, float* bias) {
@@ -45986,6 +46016,13 @@ void __fastcall hook_engine_dlss_mip_bias(void* frame_data, void* settings, floa
     if (frame_data == nullptr || bias == nullptr) {
         return;
     }
+    namespace addresses = w3vr::engine_addresses;
+    static const size_t kFrameDataMipBiasRenderHeightOffset =
+        engine_frame_offset(addresses::Value::FrameDataMipBiasRenderHeight);
+    static const size_t kFrameDataMipBiasOutputHeightOffset =
+        engine_frame_offset(addresses::Value::FrameDataMipBiasOutputHeight);
+    static const size_t kFrameDataMipBiasSkipOffset =
+        engine_frame_offset(addresses::Value::FrameDataMipBiasSkip);
     const auto* bytes = static_cast<const uint8_t*>(frame_data);
     if (bytes[kFrameDataMipBiasSkipOffset] != 0) {
         return;  // the engine left the caller's value untouched
@@ -46075,34 +46112,63 @@ uintptr_t __fastcall hook_remaster_dlss_sr_apply(
 // the depth passes read them, and a skipped fit always skips those. A hash of
 // the persistent fit bytes, taken after the seed's fit and checked before the
 // skip, shows that nothing else touched the set in between.
-// Code bytes and sites: kShadowFitCode etc. in engine_addresses.h.
-constexpr size_t kShadowCollectorFrameOffset = 0x10;
-constexpr size_t kShadowCollectorActiveOffset = 0xCA;
-constexpr size_t kShadowCollectorSetOffset = 0x100;
-constexpr size_t kShadowCollectorSceneObjectOffset = 0x4EE8;
-constexpr size_t kShadowSetCountOffset = 0x8;
-constexpr size_t kShadowSetFrustaOffset = 0x20;
+// Code bytes and sites: kShadowFitCode etc. in engine_addresses.h; layout
+// offsets: the Shadow* values there (5.01 values in the comments below).
+struct ShadowLayout {
+    size_t collector_frame;          // +0x10
+    size_t collector_active;         // +0xCA
+    size_t collector_set;            // +0x100
+    size_t collector_scene_object;   // +0x4EE8
+    size_t set_count;                // +0x8
+    size_t set_frusta;               // +0x20
+    size_t set_entry;                // +0x520
+    size_t set_entry_stride;         // 0x11E0
+    // Views A, B and C and the texel constants of an entry; its four draw
+    // lists come first and are what the depth passes consume.
+    size_t set_entry_fit;            // +0x30
+    size_t set_parity;               // +0x4CA0
+    size_t scene_object_frusta;      // +0x1C0
+    size_t scene_object_count;       // +0x6C0
+    size_t frame_far;                // +0x44
+    size_t frame_sun;                // +0xEFB0
+    // Split count, split distances, constant/bias parameters and the
+    // per-cascade parameters (frame_cascade_params).
+    size_t frame_split;              // +0xF548
+    size_t frame_cascade_params;     // +0xF59C
+    // Sun shadows on (frame_enabled) through SpeedTree on (+4); terrain and
+    // SpeedTree shadows (frame_caster_flags, +1).
+    size_t frame_enabled;            // +0xF5E4
+    size_t frame_caster_flags;       // +0xF628
+};
+
+const ShadowLayout& shadow_layout() {
+    using V = w3vr::engine_addresses::Value;
+    static const ShadowLayout layout{
+        engine_frame_offset(V::ShadowCollectorFrame),
+        engine_frame_offset(V::ShadowCollectorActive),
+        engine_frame_offset(V::ShadowCollectorSet),
+        engine_frame_offset(V::ShadowCollectorSceneObject),
+        engine_frame_offset(V::ShadowSetCount),
+        engine_frame_offset(V::ShadowSetFrusta),
+        engine_frame_offset(V::ShadowSetEntry),
+        engine_frame_offset(V::ShadowSetEntryStride),
+        engine_frame_offset(V::ShadowSetEntryFit),
+        engine_frame_offset(V::ShadowSetParity),
+        engine_frame_offset(V::ShadowSceneObjectFrusta),
+        engine_frame_offset(V::ShadowSceneObjectCount),
+        engine_frame_offset(V::ShadowFrameFar),
+        engine_frame_offset(V::ShadowFrameSun),
+        engine_frame_offset(V::ShadowFrameSplit),
+        engine_frame_offset(V::ShadowFrameCascadeParams),
+        engine_frame_offset(V::ShadowFrameEnabled),
+        engine_frame_offset(V::ShadowFrameCasterFlags),
+    };
+    return layout;
+}
+
 constexpr size_t kShadowSetFrustumBytes = 0x140;
-constexpr size_t kShadowSetEntryOffset = 0x520;
-constexpr size_t kShadowSetEntryStride = 0x11E0;
-// Views A, B and C and the texel constants of an entry; its four draw lists
-// come first and are what the depth passes consume.
-constexpr size_t kShadowSetEntryFitOffset = 0x30;
-constexpr size_t kShadowSetParityOffset = 0x4CA0;
-constexpr size_t kShadowSceneObjectFrustaOffset = 0x1C0;
-constexpr size_t kShadowSceneObjectCountOffset = 0x6C0;
-constexpr size_t kShadowFrameFarOffset = 0x44;
-constexpr size_t kShadowFrameSunOffset = 0xEFB0;
-// Split count, split distances, constant/bias parameters and the per-cascade
-// parameters at +0xF59C.
-constexpr size_t kShadowFrameSplitOffset = 0xF548;
 constexpr size_t kShadowFrameSplitBytes = 0x64;
-constexpr size_t kShadowFrameCascadeParamsOffset = 0xF59C;
-// Sun shadows on (+0xF5E4) through SpeedTree on (+0xF5E8); terrain and
-// SpeedTree shadows (+0xF628/+0xF629).
-constexpr size_t kShadowFrameEnabledOffset = 0xF5E4;
 constexpr size_t kShadowFrameEnabledBytes = 5;
-constexpr size_t kShadowFrameCasterFlagsOffset = 0xF628;
 constexpr uint16_t kShadowMaxCascades = 4;
 // Off for the session after this many mismatching pairs in a row, or more
 // than kShadowPairFailSafeWindowMismatches in kShadowPairFailSafeWindow
@@ -46174,7 +46240,7 @@ struct ShadowSetHeader {
 bool read_shadow_set_header(const uint8_t* set, ShadowSetHeader& out) {
     __try {
         memcpy(&out.collector, set, sizeof(out.collector));
-        memcpy(&out.cascades, set + kShadowSetCountOffset,
+        memcpy(&out.cascades, set + shadow_layout().set_count,
             sizeof(out.cascades));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -46185,7 +46251,7 @@ bool read_shadow_set_header(const uint8_t* set, ShadowSetHeader& out) {
 bool write_shadow_set_header(uint8_t* set, const ShadowSetHeader& header) {
     __try {
         memcpy(set, &header.collector, sizeof(header.collector));
-        memcpy(set + kShadowSetCountOffset, &header.cascades,
+        memcpy(set + shadow_layout().set_count, &header.cascades,
             sizeof(header.cascades));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -46202,16 +46268,16 @@ bool hash_shadow_cascade_set(
     __try {
         uint64_t value =
             (14695981039346656037ull ^ cascades) * 1099511628211ull;
-        value = shadow_hash_words(value, set + kShadowSetFrustaOffset,
+        value = shadow_hash_words(value, set + shadow_layout().set_frusta,
             kShadowSetFrustumBytes * kShadowMaxCascades);
         for (uint16_t index = 0;
              index < cascades && index < kShadowMaxCascades; ++index) {
             value = shadow_hash_words(value,
-                set + kShadowSetEntryOffset + index * kShadowSetEntryStride +
-                    kShadowSetEntryFitOffset,
-                kShadowSetEntryStride - kShadowSetEntryFitOffset);
+                set + shadow_layout().set_entry + index * shadow_layout().set_entry_stride +
+                    shadow_layout().set_entry_fit,
+                shadow_layout().set_entry_stride - shadow_layout().set_entry_fit);
         }
-        parity = set[kShadowSetParityOffset];
+        parity = set[shadow_layout().set_parity];
         hash = (value ^ parity) * 1099511628211ull;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -46225,25 +46291,25 @@ bool hash_shadow_frame_inputs(
     const uint8_t* collector, uint64_t& hash, bool& shadows_on) {
     __try {
         const uint8_t* frame{};
-        memcpy(&frame, collector + kShadowCollectorFrameOffset, sizeof(frame));
+        memcpy(&frame, collector + shadow_layout().collector_frame, sizeof(frame));
         if (frame == nullptr) {
             return false;
         }
         uint8_t inputs[4 + 16 + kShadowFrameSplitBytes +
             kShadowFrameEnabledBytes + 2]{};
         uint8_t* cursor = inputs;
-        memcpy(cursor, frame + kShadowFrameFarOffset, 4);
+        memcpy(cursor, frame + shadow_layout().frame_far, 4);
         cursor += 4;
-        memcpy(cursor, frame + kShadowFrameSunOffset, 16);
+        memcpy(cursor, frame + shadow_layout().frame_sun, 16);
         cursor += 16;
-        memcpy(cursor, frame + kShadowFrameSplitOffset, kShadowFrameSplitBytes);
+        memcpy(cursor, frame + shadow_layout().frame_split, kShadowFrameSplitBytes);
         cursor += kShadowFrameSplitBytes;
-        memcpy(cursor, frame + kShadowFrameEnabledOffset,
+        memcpy(cursor, frame + shadow_layout().frame_enabled,
             kShadowFrameEnabledBytes);
         cursor += kShadowFrameEnabledBytes;
-        memcpy(cursor, frame + kShadowFrameCasterFlagsOffset, 2);
+        memcpy(cursor, frame + shadow_layout().frame_caster_flags, 2);
         hash = fnv1a64(inputs, sizeof(inputs));
-        shadows_on = frame[kShadowFrameEnabledOffset] != 0;
+        shadows_on = frame[shadow_layout().frame_enabled] != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -46260,12 +46326,12 @@ struct ShadowSceneObjectFrusta {
 bool read_shadow_scene_object(
     const uint8_t* collector, ShadowSceneObjectFrusta& out) {
     __try {
-        memcpy(&out.object, collector + kShadowCollectorSceneObjectOffset,
+        memcpy(&out.object, collector + shadow_layout().collector_scene_object,
             sizeof(out.object));
         if (out.object != nullptr) {
-            memcpy(&out.count, out.object + kShadowSceneObjectCountOffset,
+            memcpy(&out.count, out.object + shadow_layout().scene_object_count,
                 sizeof(out.count));
-            memcpy(out.frusta, out.object + kShadowSceneObjectFrustaOffset,
+            memcpy(out.frusta, out.object + shadow_layout().scene_object_frusta,
                 sizeof(out.frusta));
         }
         return true;
@@ -46285,14 +46351,14 @@ bool restore_shadow_scene_object(
         std::min<uint32_t>(seed.count, kShadowMaxCascades);
     __try {
         uint32_t count{};
-        memcpy(&count, seed.object + kShadowSceneObjectCountOffset,
+        memcpy(&count, seed.object + shadow_layout().scene_object_count,
             sizeof(count));
         if (count != seed.count || memcmp(
-                seed.object + kShadowSceneObjectFrustaOffset,
+                seed.object + shadow_layout().scene_object_frusta,
                 seed.frusta, bytes) != 0) {
-            memcpy(seed.object + kShadowSceneObjectFrustaOffset,
+            memcpy(seed.object + shadow_layout().scene_object_frusta,
                 seed.frusta, bytes);
-            memcpy(seed.object + kShadowSceneObjectCountOffset, &seed.count,
+            memcpy(seed.object + shadow_layout().scene_object_count, &seed.count,
                 sizeof(seed.count));
             restored = true;
         }
@@ -46307,8 +46373,8 @@ bool restore_shadow_scene_object(
 bool shadow_cascade_render_draws(const uint8_t* frame, const uint8_t* set) {
     __try {
         uint16_t count{};
-        memcpy(&count, set + kShadowSetCountOffset, sizeof(count));
-        return frame[kShadowFrameEnabledOffset] != 0 && count != 0;
+        memcpy(&count, set + shadow_layout().set_count, sizeof(count));
+        return frame[shadow_layout().frame_enabled] != 0 && count != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -46447,7 +46513,7 @@ ShadowPairFallback verify_shadow_pair_fit_reuse(
     if (slot.collector != collector) {
         return ShadowPairFallback::Collector;
     }
-    uint8_t* set = collector + kShadowCollectorSetOffset;
+    uint8_t* set = collector + shadow_layout().collector_set;
     uint64_t frame_hash{};
     bool shadows_on{};
     ShadowSetHeader header{};
@@ -46554,7 +46620,7 @@ void seed_shadow_pair_fit(const uint8_t* collector, const ShadowPairTag& tag,
     seed.seed_eye = tag.eye;
     seed.thread_id = GetCurrentThreadId();
     seed.collector = collector;
-    seed.set = collector + kShadowCollectorSetOffset;
+    seed.set = collector + shadow_layout().collector_set;
     seed.header = header;
     seed.set_hash = set_hash;
     if (g_shadow_pair_busy.exchange(true, std::memory_order_acquire)) {
@@ -46663,7 +46729,7 @@ void finish_shadow_pair_seed_render(const ShadowPairTag& tag,
         slot.seed_eye = tag.eye;
         slot.thread_id = GetCurrentThreadId();
         slot.set = set;
-        slot.collector = set - kShadowCollectorSetOffset;
+        slot.collector = set - shadow_layout().collector_set;
         slot.map_writes = map_writes;
         seeded = drew;
     } else if (slot.valid && slot.pair_id == tag.pair_id &&
@@ -46794,18 +46860,18 @@ bool read_shadow_profile_frame(const uint8_t* collector,
     std::array<float, 10>& values) {
     __try {
         const uint8_t* frame{};
-        memcpy(&frame, collector + kShadowCollectorFrameOffset, sizeof(frame));
+        memcpy(&frame, collector + shadow_layout().collector_frame, sizeof(frame));
         if (frame == nullptr) {
             return false;
         }
         uint32_t splits{};
-        memcpy(&splits, frame + kShadowFrameSplitOffset, sizeof(splits));
+        memcpy(&splits, frame + shadow_layout().frame_split, sizeof(splits));
         values[0] = static_cast<float>(splits);
-        memcpy(&values[1], frame + kShadowFrameSplitOffset + 4,
+        memcpy(&values[1], frame + shadow_layout().frame_split + 4,
             4 * sizeof(float));
-        memcpy(&values[5], frame + kShadowFrameCascadeParamsOffset,
+        memcpy(&values[5], frame + shadow_layout().frame_cascade_params,
             4 * sizeof(float));
-        memcpy(&values[9], frame + kShadowFrameFarOffset, sizeof(float));
+        memcpy(&values[9], frame + shadow_layout().frame_far, sizeof(float));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -46960,7 +47026,7 @@ void __fastcall hook_engine_shadow_cascade_fit(void* collector) {
     const int64_t begin = profile ? shadow_profile_ticks() : 0;
     const size_t profile_eye = profile ? shadow_profile_eye_index() : 2;
     auto* collector_bytes = static_cast<uint8_t*>(collector);
-    const uint8_t* set = collector_bytes + kShadowCollectorSetOffset;
+    const uint8_t* set = collector_bytes + shadow_layout().collector_set;
     const ShadowPairTag tag = current_shadow_pair_tag();
     t_shadow_pair_render = {};
     ShadowPairAction action = ShadowPairAction::Full;
@@ -47079,7 +47145,7 @@ void __fastcall hook_engine_speedtree_shadow_views(
 bool read_shadow_collector_active(const uint8_t* collector) {
     __try {
         return collector != nullptr &&
-            collector[kShadowCollectorActiveOffset] != 0;
+            collector[shadow_layout().collector_active] != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -47733,10 +47799,16 @@ void remaster_fsr_end_dispatch_locked(const RemasterFsrDispatch& d,
 // are put back afterwards. The other RTN_FSR2_* targets are written and read
 // within one dispatch and stay shared. Resets follow the loader path's rules
 // (the reset byte is the object's +0x14).
-constexpr uint32_t kRemasterFsr2HistoryTargets[] = {0x5A, 0x5B, 0x5C, 0x5D, 0x5F};
+// Relative to Fsr2HistoryTargetBase (5.01: 0x5A, 0x5B, 0x5C, 0x5D, 0x5F).
+constexpr uint32_t kRemasterFsr2HistoryTargetOffsets[] = {0, 1, 2, 3, 5};
+uint32_t remaster_fsr2_history_target(size_t i) {
+    static const auto base = static_cast<uint32_t>(engine_frame_offset(
+        w3vr::engine_addresses::Value::Fsr2HistoryTargetBase));
+    return base + kRemasterFsr2HistoryTargetOffsets[i];
+}
 constexpr const char* kRemasterFsr2HistoryNames[] = {"LockStatus1",
     "LockStatus2", "InternalUpscaled1", "InternalUpscaled2", "LumaHistory"};
-constexpr size_t kRemasterFsr2TargetCount = std::size(kRemasterFsr2HistoryTargets);
+constexpr size_t kRemasterFsr2TargetCount = std::size(kRemasterFsr2HistoryTargetOffsets);
 constexpr size_t kRemasterFsr2TwinBytes = 0x80;
 struct alignas(16) RemasterFsr2TwinObject {
     uint8_t bytes[kRemasterFsr2TwinBytes];
@@ -47788,7 +47860,7 @@ bool remaster_fsr2_twins_ready_locked(uint8_t* surfaces) {
     for (size_t i = 0; i < kRemasterFsr2TargetCount; ++i) {
         const uint8_t* original{};
         memcpy(&original,
-            surfaces + table + sizeof(void*) * kRemasterFsr2HistoryTargets[i],
+            surfaces + table + sizeof(void*) * remaster_fsr2_history_target(i),
             sizeof(original));
         const void* vtable{};
         uint32_t original_texture{};
@@ -47879,7 +47951,7 @@ uintptr_t remaster_fsr2_builtin_dispatch(void* state, void* frame_data,
     if (d.slot == 1) {
         std::array<void*, kRemasterFsr2TargetCount> game_targets{};
         for (size_t i = 0; i < kRemasterFsr2TargetCount; ++i) {
-            auto* slot = table + sizeof(void*) * kRemasterFsr2HistoryTargets[i];
+            auto* slot = table + sizeof(void*) * remaster_fsr2_history_target(i);
             memcpy(&game_targets[i], slot, sizeof(void*));
             void* twin = g_remaster_fsr2_twins[i].twin->bytes;
             memcpy(slot, &twin, sizeof(void*));
@@ -47897,7 +47969,7 @@ uintptr_t remaster_fsr2_builtin_dispatch(void* state, void* frame_data,
         memcpy(counter, &game_counter, sizeof(game_counter));
         memcpy(frame_index, &game_frame_index, sizeof(game_frame_index));
         for (size_t i = 0; i < kRemasterFsr2TargetCount; ++i) {
-            memcpy(table + sizeof(void*) * kRemasterFsr2HistoryTargets[i],
+            memcpy(table + sizeof(void*) * remaster_fsr2_history_target(i),
                 &game_targets[i], sizeof(void*));
         }
     } else {
@@ -48558,18 +48630,24 @@ uint32_t __fastcall pair_noise_counter(void* frame_data, uint32_t original) {
     return index;
 }
 
-// Replaces the 7-byte `mov edx|eax, [r14+0xC40]` at |site| with a call to a
-// stub (plus a 2-byte nop). The stub saves the flags and every volatile
-// register except the destination (xmm0-5 included: the passes keep values
-// in them across the load), calls pair_noise_counter(r14, [r14+0xC40]) and
+// Replaces the 7-byte `mov edx|eax, [r14+counter]` at |site| (counter =
+// FrameDataRenderCounter, 0xC40 on 5.01) with a call to a stub (plus a 2-byte
+// nop). The stub saves the flags and every volatile register except the
+// destination (xmm0-5 included: the passes keep values in them across the
+// load), calls pair_noise_counter(r14, [r14+counter]) and
 // puts its result in the destination, zero-extended like the original load.
 // It sits within rel32 reach of the site and has unwind data.
 bool install_frame_noise_read_stub(uint8_t* site, bool destination_edx) {
-    constexpr uint8_t kLoadEdx[] = {0x41, 0x8B, 0x96, 0x40, 0x0C, 0x00, 0x00};
-    constexpr uint8_t kLoadEax[] = {0x41, 0x8B, 0x86, 0x40, 0x0C, 0x00, 0x00};
-    const uint8_t* load = destination_edx ? kLoadEdx : kLoadEax;
-    if (site == nullptr ||
-        memcmp(site, load, w3vr::engine_addresses::kFrameNoiseReadBytes) != 0) {
+    // mov edx|eax,[r14+disp32] with the build's render counter offset.
+    const uint32_t counter = static_cast<uint32_t>(engine_frame_offset(
+        w3vr::engine_addresses::Value::FrameDataRenderCounter));
+    uint8_t load[w3vr::engine_addresses::kFrameNoiseReadBytes] = {
+        0x41, 0x8B, static_cast<uint8_t>(destination_edx ? 0x96 : 0x86)};
+    memcpy(load + 3, &counter, sizeof(counter));
+    uint8_t load_edx[sizeof(load)] = {0x41, 0x8B, 0x96};
+    memcpy(load_edx + 3, &counter, sizeof(counter));
+    if (site == nullptr || counter == 0 ||
+        memcmp(site, load, sizeof(load)) != 0) {
         return false;
     }
     // Saved besides rcx and r8-r11: rax when edx is the destination, rdx
@@ -48591,7 +48669,8 @@ bool install_frame_noise_read_stub(uint8_t* site, bool destination_edx) {
         0xF3, 0x0F, 0x7F, 0x64, 0x24, 0x60,        // ... xmm4
         0xF3, 0x0F, 0x7F, 0x6C, 0x24, 0x70,        // ... xmm5
         0x4C, 0x89, 0xF1,                          // mov rcx,r14
-        0x41, 0x8B, 0x96, 0x40, 0x0C, 0x00, 0x00,  // mov edx,[r14+0xC40]
+        load_edx[0], load_edx[1], load_edx[2],     // mov edx,[r14+counter]
+        load_edx[3], load_edx[4], load_edx[5], load_edx[6],
         0xFF, 0x15, 0x00, 0x00, 0x00, 0x00,        // call [rip+rel32] (patched below)
         0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,        // movdqu xmm0,[rsp+0x20]
         0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30,
@@ -49599,8 +49678,8 @@ void log_dual_frame_cameras(uint64_t present, int primary_eye,
         const float dx = duplicate_view[0] - primary_view[0];
         const float dy = duplicate_view[1] - primary_view[1];
         const float dz = duplicate_view[2] - primary_view[2];
-        const float along_right = dx * primary_view[0xA0] +
-            dy * primary_view[0xA1] + dz * primary_view[0xA2];
+        const float along_right = dx * primary_view[view_basis(0)] +
+            dy * primary_view[view_basis(1)] + dz * primary_view[view_basis(2)];
         log_line(
             "Dual frame cameras present=%llu primary_eye=%d duplicate_eye=%d "
             "duplicate_minus_primary_right=%.5f distance=%.5f",
