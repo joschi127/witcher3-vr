@@ -286,10 +286,25 @@ int main() {
                 is_remaster(Build::Remaster502) &&
                 std::strcmp(name(Build::Remaster502), "remaster-5.02") == 0,
             "Remaster 5.02 is recognized");
-        require(addresses::known_gap(Build::Remaster502, "TemporalCameraBuild") &&
-                !addresses::known_gap(Build::Remaster501, "TemporalCameraBuild") &&
-                !addresses::known_gap(Build::Remaster502, "ViewRebuild"),
+        require(addresses::known_gap(Build::Remaster502, "StreamlineWineGate") &&
+                !addresses::known_gap(Build::Remaster501, "StreamlineWineGate") &&
+                !addresses::known_gap(Build::Remaster502, "TemporalCameraBuild"),
             "known gaps are per build and per name");
+        for (const Build build : addresses::kRemasterColumnBuilds) {
+            const uintptr_t record_offset =
+                addresses::value(build, addresses::Value::TemporalCameraRecordOffset);
+            const uintptr_t record_bytes =
+                addresses::value(build, addresses::Value::TemporalCameraRecordBytes);
+            const bool from_view =
+                addresses::value(build, addresses::Value::TemporalCameraRecordSource) == 2;
+            require(record_bytes != 0 && record_bytes <= 0x180 && record_offset != 0 &&
+                    from_view == (build == Build::Remaster502),
+                "temporal camera record layout is known per build");
+        }
+        require(addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordOffset) +
+                    addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordBytes) ==
+                0x660,
+            "the 5.02 temporal camera record ends with its view");
         require(identify(kRemaster501c.time_date_stamp, kRemaster501c.size_of_image) ==
                     Build::Remaster501c &&
                 is_remaster(Build::Remaster501c) &&

@@ -2537,6 +2537,10 @@ std::atomic<bool> g_native_world_fov_valid{};
 using EngineTemporalCameraBuildFn = void*(__fastcall*)(
     void*, float, const void*, const void*, float, float, float, float, float);
 EngineTemporalCameraBuildFn g_engine_temporal_camera_build{};
+// 5.02: the record is a copy of a rebuilt view (record, time, view).
+using EngineTemporalCameraSnapshotFn = void*(__fastcall*)(
+    void*, float, const void*);
+EngineTemporalCameraSnapshotFn g_engine_temporal_camera_snapshot{};
 using EngineCameraDirectionFn = void(__fastcall*)(void*, void*, float*);
 EngineCameraDirectionFn g_engine_camera_direction{};
 using EngineTransformToEulerFn =
@@ -3080,12 +3084,23 @@ thread_local uint64_t g_engine_render_pair_id{};
 // AER tag is a safe camera fallback, but only a frame-data registry hit
 // proves which deferred REDengine task owns the emitted DLSS command.
 thread_local bool g_engine_render_tag_frame_lookup_exact{};
-constexpr size_t kEngineTemporalCameraRecordBytes = 0xB0;
+// 0xB0 on 4.04/5.01, 0x180 on 5.02 (Value::TemporalCameraRecordBytes).
+constexpr size_t kEngineTemporalCameraRecordMaxBytes = 0x180;
 struct EnginePerEyeTemporalCameraHistory {
-    std::array<uint8_t, kEngineTemporalCameraRecordBytes> record{};
+    std::array<uint8_t, kEngineTemporalCameraRecordMaxBytes> record{};
     uint64_t pair_id{};
     bool valid{};
 };
+// 5.02: the eye's current record can only be copied from the rebuilt view;
+// the installer leaves it pending for finish_engine_per_eye_temporal_record().
+struct EnginePerEyeTemporalRecordPending {
+    const float* view{};
+    int eye{-1};
+    uint64_t pair_id{};
+    float engine_time{};
+};
+thread_local EnginePerEyeTemporalRecordPending
+    g_engine_per_eye_temporal_record_pending{};
 std::mutex g_engine_per_eye_temporal_camera_mutex{};
 std::array<EnginePerEyeTemporalCameraHistory, 2>
     g_engine_per_eye_temporal_camera_history{};
@@ -34509,6 +34524,103 @@ void install_engine_temporal_writer_hook() {
     }
 }
 
+size_t engine_temporal_camera_record_bytes() {
+    static const size_t bytes = std::min(
+        engine_frame_offset(
+            w3vr::engine_addresses::Value::TemporalCameraRecordBytes),
+        kEngineTemporalCameraRecordMaxBytes);
+    return bytes;
+}
+
+bool engine_temporal_camera_record_source_ready() {
+    return g_engine_temporal_camera_build != nullptr ||
+        g_engine_temporal_camera_snapshot != nullptr;
+}
+
+// Shared by the V14003 producer path and the V1256 fallback: install the
+// previous record of |eye| into |view| before its rebuild derives the motion-vector
+// camera. With a record builder (4.04, 5.01) the current record is built from
+// the view inputs at once; 5.02 copies it from the rebuilt view, so it stays
+// pending until finish_engine_per_eye_temporal_record(). Without a continued
+// lineage the eye is self-seeded: its own current record (builder) or, on
+// 5.02, a cleared valid byte, with which the rebuild uses the current camera.
+bool install_engine_per_eye_temporal_record(
+    float* view,
+    int eye,
+    uint64_t pair_id,
+    float engine_time,
+    bool lineage_continues,
+    bool& continued) {
+    continued = false;
+    uint8_t* record = reinterpret_cast<uint8_t*>(view) +
+        engine_frame_offset(
+            w3vr::engine_addresses::Value::TemporalCameraRecordOffset);
+    const size_t record_bytes = engine_temporal_camera_record_bytes();
+    auto& slot = g_engine_per_eye_temporal_camera_history[
+        static_cast<size_t>(eye)];
+    if (g_engine_temporal_camera_snapshot != nullptr) {
+        {
+            std::scoped_lock lock{g_engine_per_eye_temporal_camera_mutex};
+            continued = lineage_continues && slot.valid &&
+                slot.pair_id != UINT64_MAX && pair_id == slot.pair_id + 1;
+            if (continued) {
+                memcpy(record, slot.record.data(), record_bytes);
+            } else {
+                record[0] = 0;
+            }
+        }
+        g_engine_per_eye_temporal_record_pending =
+            EnginePerEyeTemporalRecordPending{view, eye, pair_id, engine_time};
+        return true;
+    }
+    if (g_engine_temporal_camera_build == nullptr) {
+        return false;
+    }
+    alignas(16) std::array<uint8_t, kEngineTemporalCameraRecordMaxBytes>
+        current_record{};
+    void* built = g_engine_temporal_camera_build(
+        current_record.data(), engine_time, view, view + 4,
+        view[7], view[10], view[12], view[13], view[11]);
+    if (built != current_record.data() || current_record[0] == 0) {
+        return false;
+    }
+    std::scoped_lock lock{g_engine_per_eye_temporal_camera_mutex};
+    continued = lineage_continues && slot.valid &&
+        slot.pair_id != UINT64_MAX && pair_id == slot.pair_id + 1;
+    const auto& previous_record = continued ? slot.record : current_record;
+    memcpy(record, previous_record.data(), record_bytes);
+    slot.record = current_record;
+    slot.pair_id = pair_id;
+    slot.valid = true;
+    return true;
+}
+
+// 5.02: keep the rebuilt view's record as the eye's next previous record.
+// Called after every rebuild that may follow an install on this thread.
+void finish_engine_per_eye_temporal_record(const float* view) {
+    const EnginePerEyeTemporalRecordPending pending =
+        g_engine_per_eye_temporal_record_pending;
+    g_engine_per_eye_temporal_record_pending = {};
+    if (pending.view == nullptr || pending.view != view ||
+        pending.eye < 0 || pending.eye > 1 ||
+        g_engine_temporal_camera_snapshot == nullptr) {
+        return;
+    }
+    alignas(16) std::array<uint8_t, kEngineTemporalCameraRecordMaxBytes>
+        current_record{};
+    void* built = g_engine_temporal_camera_snapshot(
+        current_record.data(), pending.engine_time, view);
+    if (built != current_record.data() || current_record[0] == 0) {
+        return;
+    }
+    std::scoped_lock lock{g_engine_per_eye_temporal_camera_mutex};
+    auto& slot = g_engine_per_eye_temporal_camera_history[
+        static_cast<size_t>(pending.eye)];
+    slot.record = current_record;
+    slot.pair_id = pending.pair_id;
+    slot.valid = true;
+}
+
 // [FIX:MODE3-FALLBACK-DLSS-HISTORY V1256 1/2] Reused-camera cutscenes do
 // not reach hook_engine_view_rebuild(), so V9416/V14003 cannot install the
 // previous corrected camera before REDengine derives native motion vectors.
@@ -34528,7 +34640,7 @@ bool prepare_full_vr_fallback_dlss_temporal_history(
     if (view == nullptr || eye < 0 || eye > 1 || pair_id == 0 ||
         pair_id == UINT64_MAX ||
         (!dlss_sequential_mode_active() && !remaster_per_eye) ||
-        g_engine_temporal_camera_build == nullptr ||
+        !engine_temporal_camera_record_source_ready() ||
         !g_engine_temporal_camera_build_time_valid.load(
             std::memory_order_acquire)) {
         return false;
@@ -34545,39 +34657,15 @@ bool prepare_full_vr_fallback_dlss_temporal_history(
         return false;
     }
 
-    alignas(16) std::array<uint8_t, kEngineTemporalCameraRecordBytes>
-        current_record{};
-    void* built = g_engine_temporal_camera_build(
-        current_record.data(), engine_time, view, view + 4,
-        view[7], view[10], view[12], view[13], view[11]);
-    if (built != current_record.data() || current_record[0] == 0) {
-        return false;
-    }
-
     const uint64_t previous_fallback_pair =
         g_full_vr_frame_camera_last_pair[static_cast<size_t>(eye)].load(
             std::memory_order_acquire);
     const bool fallback_lineage_continues = previous_fallback_pair != 0 &&
         previous_fallback_pair != UINT64_MAX &&
         pair_id == previous_fallback_pair + 1;
-    {
-        std::scoped_lock lock{g_engine_per_eye_temporal_camera_mutex};
-        auto& slot = g_engine_per_eye_temporal_camera_history[
-            static_cast<size_t>(eye)];
-        continued = fallback_lineage_continues && slot.valid &&
-            slot.pair_id != UINT64_MAX && pair_id == slot.pair_id + 1;
-        const auto& previous_record = continued
-            ? slot.record
-            : current_record;
-        memcpy(reinterpret_cast<uint8_t*>(view) +
-                engine_frame_offset(
-                    w3vr::engine_addresses::Value::TemporalCameraRecordOffset),
-            previous_record.data(), previous_record.size());
-        slot.record = current_record;
-        slot.pair_id = pair_id;
-        slot.valid = true;
-    }
-    return true;
+    return install_engine_per_eye_temporal_record(
+        view, eye, pair_id, engine_time, fallback_lineage_continues,
+        continued);
 }
 
 // [FIX:MODE3-EARLY-HUD 2/4] Preserve the original pointer-exact path. It is
@@ -39456,7 +39544,11 @@ bool prepare_full_vr_frame_camera(
             corrected.data(), eye, pair_id,
             dlss_temporal_history_continued);
     if (!safe_rebuild_shadow_view(corrected.data())) {
+        g_engine_per_eye_temporal_record_pending = {};
         return false;
+    }
+    if (dlss_temporal_history_applied) {
+        finish_engine_per_eye_temporal_record(corrected.data());
     }
     std::array<float, 16> corrected_matrix{};
     memcpy(corrected_matrix.data(),
@@ -42221,6 +42313,23 @@ void* __fastcall hook_engine_temporal_camera_build(
     return result;
 }
 
+// 5.02: the same frame time, from the record snapshot the engine takes of
+// its rebuilt views.
+void* __fastcall hook_engine_temporal_camera_snapshot(
+    void* history,
+    float time,
+    const void* view) {
+    void* result = g_engine_temporal_camera_snapshot(history, time, view);
+    if (engine_native_per_eye_temporal_history_active() &&
+        std::isfinite(time)) {
+        g_engine_temporal_camera_build_time.store(
+            time, std::memory_order_relaxed);
+        g_engine_temporal_camera_build_time_valid.store(
+            true, std::memory_order_release);
+    }
+    return result;
+}
+
 // Return addresses of the view rebuild inside the frame factory and inside the
 // view-copy wrapper (4.04 0x0162196D / 0x015FF863, 5.01 0x022C101A / 0x02292EA7).
 uintptr_t view_factory_return_rva() {
@@ -42248,7 +42357,7 @@ bool prepare_engine_per_eye_native_temporal_history(
         (!mode3_taau_full_motion &&
             !g_engine_dual_render_active.load(std::memory_order_acquire)) ||
         g_engine_menu_state.load(std::memory_order_relaxed) != 0 ||
-        g_engine_temporal_camera_build == nullptr) {
+        !engine_temporal_camera_record_source_ready()) {
         return false;
     }
 
@@ -42275,32 +42384,10 @@ bool prepare_engine_per_eye_native_temporal_history(
         return false;
     }
 
-    alignas(16) std::array<uint8_t, kEngineTemporalCameraRecordBytes>
-        current_record{};
-    void* built = g_engine_temporal_camera_build(
-        current_record.data(), engine_time, view, view + 4,
-        view[7], view[10], view[12], view[13], view[11]);
-    if (built != current_record.data() || current_record[0] == 0) {
-        return false;
-    }
-
     bool continued{};
-    {
-        std::scoped_lock lock{g_engine_per_eye_temporal_camera_mutex};
-        auto& slot = g_engine_per_eye_temporal_camera_history[
-            static_cast<size_t>(eye)];
-        continued = slot.valid && slot.pair_id != UINT64_MAX &&
-            pair_id == slot.pair_id + 1;
-        const auto& previous_record = continued
-            ? slot.record
-            : current_record;
-        memcpy(reinterpret_cast<uint8_t*>(view) +
-                engine_frame_offset(
-                    w3vr::engine_addresses::Value::TemporalCameraRecordOffset),
-            previous_record.data(), previous_record.size());
-        slot.record = current_record;
-        slot.pair_id = pair_id;
-        slot.valid = true;
+    if (!install_engine_per_eye_temporal_record(
+            view, eye, pair_id, engine_time, true, continued)) {
+        return false;
     }
 
     // [FIX:MODE3-TAAU-EXACT-PAIR-LEDGER V14001 2/3] Publish the exact pair into
@@ -43657,9 +43744,13 @@ void __fastcall hook_engine_view_rebuild(float* view) {
     // camera sent to REDengine and install the previous snapshot belonging to
     // this same eye before the native motion-vector matrix is rebuilt. This is
     // the V9416 DLSS producer correction shared with Mode-3 TAAU.
-    prepare_engine_per_eye_native_temporal_history(
-        view, caller_rva, temporal_scene_camera);
+    const bool per_eye_temporal_record_installed =
+        prepare_engine_per_eye_native_temporal_history(
+            view, caller_rva, temporal_scene_camera);
     g_engine_view_rebuild(view);
+    if (per_eye_temporal_record_installed) {
+        finish_engine_per_eye_temporal_record(view);
+    }
     if (native_asymmetric_factory_projection_applied) {
         uint32_t native_asymmetric_factory_post_width{};
         uint32_t native_asymmetric_factory_post_height{};
@@ -45516,7 +45607,7 @@ void install_engine_temporal_camera_builder_hook() {
         return;
     }
     if (!engine_native_per_eye_temporal_history_active() ||
-        g_engine_temporal_camera_build != nullptr) {
+        engine_temporal_camera_record_source_ready()) {
         return;
     }
 
@@ -45530,19 +45621,52 @@ void install_engine_temporal_camera_builder_hook() {
         : (module != nullptr
             ? module + kEngineTemporalCameraBuildRva
             : nullptr);
-    // Unknown on this build (5.02): engine_function_target already logged it,
-    // and the per-eye temporal camera records stay off.
-    if (remaster && target == nullptr &&
-        w3vr::engine_addresses::rva(running_game_build(),
-            w3vr::engine_addresses::Function::TemporalCameraBuild) == 0) {
-        return;
+    // 5.02 copies a rebuilt view into the record instead of building it.
+    constexpr uintptr_t kRecordCopiedFromView = 2;
+    const bool record_from_view = remaster &&
+        w3vr::engine_addresses::value(running_game_build(),
+            w3vr::engine_addresses::Value::TemporalCameraRecordSource) ==
+                kRecordCopiedFromView;
+    bool installed{};
+    if (record_from_view && target != nullptr && module != nullptr) {
+        // The leaf starts with a VEX instruction, which a prologue hook
+        // cannot relocate: call it directly and read the frame time through
+        // its signature-checked direct calls instead.
+        namespace addresses = w3vr::engine_addresses;
+        const auto calls = addresses::at(
+            running_game_build(), addresses::kTemporalCameraSnapshotCalls);
+        // Published before the first redirect can call the detour.
+        g_engine_temporal_camera_snapshot =
+            reinterpret_cast<EngineTemporalCameraSnapshotFn>(target);
+        size_t redirected{};
+        for (size_t i = 0; i < calls.count; ++i) {
+            uint8_t* call = module + calls.sites[i].rva;
+            void* original{};
+            if (addresses::site_matches(module, calls.sites[i]) &&
+                w3vr::call_site_hook::call_destination(call) ==
+                    reinterpret_cast<uintptr_t>(target) &&
+                w3vr::call_site_hook::install(call,
+                    reinterpret_cast<void*>(
+                        &hook_engine_temporal_camera_snapshot),
+                    &original) != nullptr) {
+                ++redirected;
+            }
+        }
+        installed = redirected != 0;
+        if (!installed) {
+            g_engine_temporal_camera_snapshot = nullptr;
+        }
+        if (g_config.runtime_diagnostics) {
+            log_line("V14003 temporal camera snapshot calls redirected=%zu/%zu",
+                redirected, calls.count);
+        }
+    } else if (target != nullptr) {
+        installed = MH_CreateHook(target,
+                reinterpret_cast<void*>(&hook_engine_temporal_camera_build),
+                reinterpret_cast<void**>(
+                    &g_engine_temporal_camera_build)) == MH_OK &&
+            MH_EnableHook(target) == MH_OK;
     }
-    const bool installed = target != nullptr &&
-        MH_CreateHook(target,
-            reinterpret_cast<void*>(&hook_engine_temporal_camera_build),
-            reinterpret_cast<void**>(
-                &g_engine_temporal_camera_build)) == MH_OK &&
-        MH_EnableHook(target) == MH_OK;
     if (g_config.runtime_diagnostics) {
         log_line(
             "V14003 REDengine temporal camera builder %s "

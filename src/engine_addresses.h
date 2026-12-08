@@ -36,7 +36,7 @@ enum class Function : size_t {
     DlssConstantsBuilder,  // fills Streamline constants + tags (state, frame_data, reset)
     DlssInputPrepare,      // tags the DLSS inputs (state, frame_data, params)
     DlssSrApply,           // sets DLSS options and evaluates SR (state, frame_data, params, pass, ...)
-    TemporalCameraBuild,   // builds the 0xB0 temporal camera record (motion-vector camera)
+    TemporalCameraBuild,   // builds a view's temporal camera record (motion-vector camera)
     DlssMipBias,           // (frame_data, _, float* bias): texture LOD bias for the frame's samplers
     FsrUpscaleDispatch,    // FSR upscale dispatch (state, frame_data, params, index, ...)
     FrustumAabbTest,       // (frustum, world box {min, max}): 1 = box fully outside the frustum
@@ -274,6 +274,25 @@ inline constexpr uint8_t kTemporalCameraBuild501Bytes[] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x70, 0x10, 0x48,
     0x89, 0x78, 0x18, 0x55, 0x48, 0x8D, 0xA8, 0x18, 0xFF, 0xFF, 0xFF, 0x48,
     0x81, 0xEC, 0xE0, 0x01, 0x00, 0x00, 0xC5, 0xFC};
+// 5.02 replaced the builder by a leaf (record, time, view) that copies a
+// rebuilt view into its 0x180-byte record: vmovss [rcx+4],xmm1; mov byte ptr
+// [rcx],1; then position and rotation from [r8], [r8+4], [r8+8]. Called after
+// the view rebuild (0x02392462: record at object+0x750, view at object+0xE0).
+inline constexpr uint8_t kTemporalCameraSnapshot502Bytes[] = {
+    0xC5, 0xFA, 0x11, 0x49, 0x04, 0xC6, 0x01, 0x01, 0x41, 0x8B, 0x00, 0x89,
+    0x41, 0x10, 0x41, 0x8B, 0x40, 0x04, 0x89, 0x41, 0x14, 0x41, 0x8B, 0x40,
+    0x08, 0x89, 0x41, 0x18};
+// Its direct calls, which the mod redirects to read the engine's frame time
+// (the leaf starts with a VEX instruction a prologue hook cannot relocate).
+// The fifth caller (0x024BBF1B) tail-jumps and is left alone.
+inline constexpr uint8_t kTemporalCameraSnapshotCall502aBytes[] = {
+    0xE8, 0x3B, 0x29, 0x27, 0x00};
+inline constexpr uint8_t kTemporalCameraSnapshotCall502bBytes[] = {
+    0xE8, 0xA9, 0x61, 0xF4, 0xFF};
+inline constexpr uint8_t kTemporalCameraSnapshotCall502cBytes[] = {
+    0xE8, 0x31, 0x60, 0xF4, 0xFF};
+inline constexpr uint8_t kTemporalCameraSnapshotCall502dBytes[] = {
+    0xE8, 0xF9, 0xC8, 0xDD, 0xFF};
 // [FEATURE:REMASTER-DLSS-IMAGE 1/5] 5.01 texture LOD bias, called by the frame
 // builder (0x141C1AC02) and two other passes. Unless frame_data+0xBEC is set,
 // AA modes 3-8 get clamp(log2(render_h / output_h) - 1, -3, 0) plus the
@@ -652,6 +671,16 @@ constexpr CodeSites sites(const CodeSite (&list)[N]) {
     return CodeSites{list, N};
 }
 
+// Calls of the 5.02 temporal camera snapshot leaf (see
+// kTemporalCameraSnapshot502Bytes); none on builds with a record builder.
+inline constexpr CodeSite kTemporalCameraSnapshotCalls502[] = {
+    {0x02065CD0, sig(kTemporalCameraSnapshotCall502aBytes)},
+    {0x02392462, sig(kTemporalCameraSnapshotCall502bBytes)},
+    {0x023925DA, sig(kTemporalCameraSnapshotCall502cBytes)},
+    {0x024FBD12, sig(kTemporalCameraSnapshotCall502dBytes)}};
+inline constexpr PerRemaster<CodeSites> kTemporalCameraSnapshotCalls{
+    {CodeSites{nullptr, 0}, CodeSites{nullptr, 0}, sites(kTemporalCameraSnapshotCalls502)}};
+
 // [PERF:CPU-MEASUREMENT 2/5] REDengine's job wait (5.01 0x141D53740): spins
 // with pause backoff, then SwitchToThread, then sleeps 1 ms, until the job
 // counter at (*handle)+0x10 reaches zero. The staged-object wait (5.01
@@ -1019,9 +1048,10 @@ inline constexpr Entry kEntries[] = {
             sig(kDlssInputPrepare501Bytes)}}},
     {"DlssSrApply", 0x01CFCF20, {{0x01B7E720, 0x01B7E270, 0x01B80E40}},
         {{sig(kDlssSrApply501Bytes), sig(kDlssSrApply501Bytes), sig(kDlssSrApply501Bytes)}}},
-    // 5.02 rewrote it (0x022D8610 copies camera fields only): unknown there.
-    {"TemporalCameraBuild", 0x015FE010, {{0x02291600, 0x0228FC90, 0}},
-        {{sig(kTemporalCameraBuild501Bytes), sig(kTemporalCameraBuild501Bytes), Signature{}}}},
+    // 5.02: the snapshot leaf (Value::TemporalCameraRecordSource 2).
+    {"TemporalCameraBuild", 0x015FE010, {{0x02291600, 0x0228FC90, 0x022D8610}},
+        {{sig(kTemporalCameraBuild501Bytes), sig(kTemporalCameraBuild501Bytes),
+            sig(kTemporalCameraSnapshot502Bytes)}}},
     {"DlssMipBias", 0, {{0x01C1D180, 0x01C1CD30, 0x01C25CE0}},
         {{sig(kDlssMipBias501Bytes), sig(kDlssMipBias501Bytes), sig(kDlssMipBias502Bytes)}}},
     {"FsrUpscaleDispatch", 0, {{0x01C665B0, 0x01C66100, 0x01C70B60}},
@@ -1067,6 +1097,8 @@ enum class Value : size_t {
     ParallelBucketStride,         // bytes from one bucket of a list to the next
     ParallelBucketCount,          // buckets per list (hashed by proxy address)
     TemporalCameraRecordOffset,   // bytes from a view to its previous-frame camera record
+    TemporalCameraRecordBytes,    // size of that record
+    TemporalCameraRecordSource,   // TemporalCameraBuild: 1 builds from camera inputs, 2 copies a rebuilt view
     DlssStateViewport,            // DLSS state: Streamline viewport id (u32)
     DlssStateConstantsFrame,      // DLSS state: frame index last given constants
     DlssStateApplyFrame,          // DLSS state: render counter of the last SR apply
@@ -1188,6 +1220,11 @@ inline constexpr ValueEntry kValues[] = {
     // its valid byte at r8+0x470 (4.04 0x0162152D) / r8+0x540 (5.01 0x022C0888)
     // / r8+0x4F0 (5.02 0x022C9198), with the view at descriptor+0x10.
     {"TemporalCameraRecordOffset", 0x460, {{0x530, 0x530, 0x4E0}}},
+    // 5.02: the record ends with the view (0x4E0 + 0x180 = 0x660); its valid
+    // byte is tested by the view rebuild (0x022DA54B) before it derives the
+    // previous-frame matrices from the record.
+    {"TemporalCameraRecordBytes", 0xB0, {{0xB0, 0xB0, 0x180}}},
+    {"TemporalCameraRecordSource", 1, {{1, 1, 2}}},
     // DLSS state object (rcx of the three DLSS functions): the Streamline
     // viewport id and the per-frame guards of the constants builder, the SR
     // apply and the input prepare (compared with frame_data +0xC44/+0xC40).
@@ -1340,9 +1377,6 @@ struct KnownGap {
     const char* name;
 };
 inline constexpr KnownGap kKnownGaps[] = {
-    // Rewritten into a leaf that only copies camera fields: DLSS per-eye
-    // temporal camera records stay off.
-    {game_build::Build::Remaster502, "TemporalCameraBuild"},
     // The counter load uses rsi instead of r14: the screen-shadow noise stays
     // shared by both eyes (GTAO noise is still paired).
     {game_build::Build::Remaster502, "ScreenShadowNoiseReadContext"},
@@ -1407,6 +1441,7 @@ constexpr CodeCheckList code_checks(game_build::Build build) {
         at(build, kGtaoNoiseReadContextBytes));
     add("ScreenShadowNoiseReadContext", at(build, kScreenShadowNoiseReadContextRva),
         at(build, kScreenShadowNoiseReadContextBytes));
+    add_sites("TemporalCameraSnapshotCall", at(build, kTemporalCameraSnapshotCalls));
     const uintptr_t fsr_dispatch = rva(build, Function::FsrUpscaleDispatch);
     add("FsrAfterFlagTest",
         fsr_dispatch != 0
