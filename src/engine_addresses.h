@@ -391,18 +391,28 @@ inline constexpr PerRemaster<Signature> kGtaoNoiseReadContextBytes{
     {sig(kGtaoNoiseReadContext501Bytes), sig(kGtaoNoiseReadContext501Bytes),
         sig(kGtaoNoiseReadContext502Bytes)}};
 // Screen shadows: jne +0x0C; mov eax,[r14+0xC40] (site); mov [rbp-0x60],eax;
-// jmp +3. Unknown on 5.02 (0x01C777B3 loads the counter through rsi, which
-// the stub does not handle).
+// jmp +3. 5.02 loads it through rsi = frame_data: jne +0x0B; mov eax,
+// [rsi+0xD40] (6 bytes, no REX); mov [rbp-0x60],eax; jmp +3.
 inline constexpr PerRemaster<uintptr_t> kScreenShadowNoiseReadContextRva{
-    {0x01C6D1A8, 0x01C6CD48, 0}};
+    {0x01C6D1A8, 0x01C6CD48, 0x01C777B1}};
 inline constexpr PerRemaster<uintptr_t> kScreenShadowNoiseReadRva{
-    {0x01C6D1AA, 0x01C6CD4A, 0}};
+    {0x01C6D1AA, 0x01C6CD4A, 0x01C777B3}};
 inline constexpr uint8_t kScreenShadowNoiseReadContext501Bytes[] = {
     0x75, 0x0C, 0x41, 0x8B, 0x86, 0x40, 0x0C, 0x00, 0x00, 0x89, 0x45, 0xA0,
     0xEB, 0x03};
+inline constexpr uint8_t kScreenShadowNoiseReadContext502Bytes[] = {
+    0x75, 0x0B, 0x8B, 0x86, 0x40, 0x0D, 0x00, 0x00, 0x89, 0x45, 0xA0, 0xEB,
+    0x03};
 inline constexpr PerRemaster<Signature> kScreenShadowNoiseReadContextBytes{
     {sig(kScreenShadowNoiseReadContext501Bytes), sig(kScreenShadowNoiseReadContext501Bytes),
-        Signature{}}};
+        sig(kScreenShadowNoiseReadContext502Bytes)}};
+// Base register (x86 number) of the screen-shadow load: r14 (14) or rsi (6).
+// The GTAO load always uses r14.
+inline constexpr uint8_t kFrameNoiseBaseR14 = 14;
+inline constexpr uint8_t kFrameNoiseBaseRsi = 6;
+inline constexpr PerRemaster<uint8_t> kScreenShadowNoiseReadBase{
+    {kFrameNoiseBaseR14, kFrameNoiseBaseR14, kFrameNoiseBaseRsi}};
+// Longest replaced load: mov reg,[r14+disp32] (7 bytes; through rsi 6).
 inline constexpr size_t kFrameNoiseReadBytes = 7;
 
 // [FEATURE:REMASTER-FSR-PER-EYE 1/7] 5.01 FSR upscale dispatch, the only
@@ -1377,9 +1387,6 @@ struct KnownGap {
     const char* name;
 };
 inline constexpr KnownGap kKnownGaps[] = {
-    // The counter load uses rsi instead of r14: the screen-shadow noise stays
-    // shared by both eyes (GTAO noise is still paired).
-    {game_build::Build::Remaster502, "ScreenShadowNoiseReadContext"},
     // Streamline loading rebuilt; the Wine/Proton gate bypass stays off.
     {game_build::Build::Remaster502, "StreamlineWineGate"},
 };

@@ -48767,17 +48767,37 @@ uint32_t __fastcall pair_noise_counter(void* frame_data, uint32_t original) {
 // load), calls pair_noise_counter(r14, [r14+counter]) and
 // puts its result in the destination, zero-extended like the original load.
 // It sits within rel32 reach of the site and has unwind data.
-bool install_frame_noise_read_stub(uint8_t* site, bool destination_edx) {
-    // mov edx|eax,[r14+disp32] with the build's render counter offset.
+bool install_frame_noise_read_stub(
+    uint8_t* site, bool destination_edx, uint8_t base_register) {
+    // mov edx|eax,[r14|rsi+disp32] with the build's render counter offset:
+    // 41 8B 96|86 disp32 through r14, 8B 96|86 disp32 through rsi.
+    namespace addresses = w3vr::engine_addresses;
+    if (base_register != addresses::kFrameNoiseBaseR14 &&
+        base_register != addresses::kFrameNoiseBaseRsi) {
+        return false;
+    }
+    const bool base_r14 = base_register == addresses::kFrameNoiseBaseR14;
     const uint32_t counter = static_cast<uint32_t>(engine_frame_offset(
-        w3vr::engine_addresses::Value::FrameDataRenderCounter));
-    uint8_t load[w3vr::engine_addresses::kFrameNoiseReadBytes] = {
-        0x41, 0x8B, static_cast<uint8_t>(destination_edx ? 0x96 : 0x86)};
-    memcpy(load + 3, &counter, sizeof(counter));
-    uint8_t load_edx[sizeof(load)] = {0x41, 0x8B, 0x96};
+        addresses::Value::FrameDataRenderCounter));
+    uint8_t load[addresses::kFrameNoiseReadBytes] = {};
+    size_t load_bytes = 0;
+    if (base_r14) {
+        load[load_bytes++] = 0x41;
+    }
+    load[load_bytes++] = 0x8B;
+    load[load_bytes++] = static_cast<uint8_t>(destination_edx ? 0x96 : 0x86);
+    memcpy(load + load_bytes, &counter, sizeof(counter));
+    load_bytes += sizeof(counter);
+    // The stub's own load is always 7 bytes (an empty REX 0x40 for rsi), so
+    // the call offsets below stay fixed.
+    uint8_t load_edx[addresses::kFrameNoiseReadBytes] = {
+        static_cast<uint8_t>(base_r14 ? 0x41 : 0x40), 0x8B, 0x96};
     memcpy(load_edx + 3, &counter, sizeof(counter));
+    // mov rcx,r14 | mov rcx,rsi
+    const uint8_t base_move[] = {
+        static_cast<uint8_t>(base_r14 ? 0x4C : 0x48), 0x89, 0xF1};
     if (site == nullptr || counter == 0 ||
-        memcmp(site, load, sizeof(load)) != 0) {
+        memcmp(site, load, load_bytes) != 0) {
         return false;
     }
     // Saved besides rcx and r8-r11: rax when edx is the destination, rdx
@@ -48798,8 +48818,8 @@ bool install_frame_noise_read_stub(uint8_t* site, bool destination_edx) {
         0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50,        // ... xmm3
         0xF3, 0x0F, 0x7F, 0x64, 0x24, 0x60,        // ... xmm4
         0xF3, 0x0F, 0x7F, 0x6C, 0x24, 0x70,        // ... xmm5
-        0x4C, 0x89, 0xF1,                          // mov rcx,r14
-        load_edx[0], load_edx[1], load_edx[2],     // mov edx,[r14+counter]
+        base_move[0], base_move[1], base_move[2],  // mov rcx,r14|rsi
+        load_edx[0], load_edx[1], load_edx[2],     // mov edx,[r14|rsi+counter]
         load_edx[3], load_edx[4], load_edx[5], load_edx[6],
         0xFF, 0x15, 0x00, 0x00, 0x00, 0x00,        // call [rip+rel32] (patched below)
         0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,        // movdqu xmm0,[rsp+0x20]
@@ -48864,16 +48884,21 @@ bool install_frame_noise_read_stub(uint8_t* site, bool destination_edx) {
     if (!RtlAddFunctionTable(function, 1, reinterpret_cast<DWORD64>(stub))) {
         log_line("Pair noise stub unwind data not registered (stub still used)");
     }
-    uint8_t patch[w3vr::engine_addresses::kFrameNoiseReadBytes] = {
+    // call stub, then a 2-byte (r14) or 1-byte (rsi) nop up to the next
+    // instruction.
+    uint8_t patch[addresses::kFrameNoiseReadBytes] = {
         0xE8, 0, 0, 0, 0, 0x66, 0x90};
+    if (!base_r14) {
+        patch[5] = 0x90;
+    }
     memcpy(patch + 1, &rel, sizeof(rel));
     DWORD protect{};
-    if (!VirtualProtect(site, sizeof(patch), PAGE_EXECUTE_READWRITE, &protect)) {
+    if (!VirtualProtect(site, load_bytes, PAGE_EXECUTE_READWRITE, &protect)) {
         return false;
     }
-    memcpy(site, patch, sizeof(patch));
-    VirtualProtect(site, sizeof(patch), protect, &protect);
-    FlushInstructionCache(GetCurrentProcess(), site, sizeof(patch));
+    memcpy(site, patch, load_bytes);
+    VirtualProtect(site, load_bytes, protect, &protect);
+    FlushInstructionCache(GetCurrentProcess(), site, load_bytes);
     return true;
 }
 
@@ -48952,9 +48977,11 @@ void install_remaster_pair_temporal_hooks() {
         // Set before any stub can run.
         g_pair_noise_active = true;
         const bool gtao = gtao_matches && install_frame_noise_read_stub(
-            module + addresses::at(build, addresses::kGtaoNoiseReadRva), true);
+            module + addresses::at(build, addresses::kGtaoNoiseReadRva), true,
+            addresses::kFrameNoiseBaseR14);
         const bool shadow = shadow_matches && install_frame_noise_read_stub(
-            module + addresses::at(build, addresses::kScreenShadowNoiseReadRva), false);
+            module + addresses::at(build, addresses::kScreenShadowNoiseReadRva), false,
+            addresses::at(build, addresses::kScreenShadowNoiseReadBase));
         log_line("Pair noise gtao=%d (code %d) screen_shadows=%d (code %d)",
             gtao ? 1 : 0, gtao_matches ? 1 : 0, shadow ? 1 : 0,
             shadow_matches ? 1 : 0);

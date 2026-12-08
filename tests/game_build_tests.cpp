@@ -288,7 +288,8 @@ int main() {
             "Remaster 5.02 is recognized");
         require(addresses::known_gap(Build::Remaster502, "StreamlineWineGate") &&
                 !addresses::known_gap(Build::Remaster501, "StreamlineWineGate") &&
-                !addresses::known_gap(Build::Remaster502, "TemporalCameraBuild"),
+                !addresses::known_gap(Build::Remaster502, "TemporalCameraBuild") &&
+                !addresses::known_gap(Build::Remaster502, "ScreenShadowNoiseReadContext"),
             "known gaps are per build and per name");
         for (const Build build : addresses::kRemasterColumnBuilds) {
             const uintptr_t record_offset =
@@ -300,6 +301,15 @@ int main() {
             require(record_bytes != 0 && record_bytes <= 0x180 && record_offset != 0 &&
                     from_view == (build == Build::Remaster502),
                 "temporal camera record layout is known per build");
+            const uint8_t base = addresses::at(build, addresses::kScreenShadowNoiseReadBase);
+            const auto context = addresses::at(build, addresses::kScreenShadowNoiseReadContextBytes);
+            const uintptr_t context_rva =
+                addresses::at(build, addresses::kScreenShadowNoiseReadContextRva);
+            const uintptr_t read_rva = addresses::at(build, addresses::kScreenShadowNoiseReadRva);
+            // The load (REX 0x41 only through r14) starts 2 bytes into the context.
+            require(read_rva == context_rva + 2 && context.size > 2 + 6 &&
+                    context.bytes[2] == (base == addresses::kFrameNoiseBaseR14 ? 0x41 : 0x8B),
+                "screen-shadow noise load matches its base register");
         }
         require(addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordOffset) +
                     addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordBytes) ==
