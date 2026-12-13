@@ -63,6 +63,8 @@ const auto kKnownDx12Dlls = std::to_array<std::wstring_view>({
     L"sl.pcl.dll",
     L"Wldap32.dll",
     L"xaudio2_9redist.dll",
+    // Shipped since patch 5.02 (NVIDIA Nsight Perf SDK host).
+    L"nvperf_grfx_host.dll",
 
     // Witcher 3 VR and its dedicated optional release packages.
     L"dxgi.dll",
