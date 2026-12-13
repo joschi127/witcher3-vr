@@ -47805,7 +47805,12 @@ RemasterFsrDispatch remaster_fsr_begin_dispatch_locked(
     d.slot = d.eye == 0 || d.eye == 1
         ? static_cast<size_t>(d.eye)
         : kRemasterFsrUntaggedSlot;
-    memcpy(&d.frame_index, static_cast<uint8_t*>(frame_data) + 0xC44,
+    // Per build: 0xC44 on 5.01/5.01c, 0xD44 on 5.02. A fixed 5.01 offset read
+    // another field on 5.02, which broke the per-eye reset guards there.
+    static const size_t frame_index_offset = engine_frame_offset(
+        w3vr::engine_addresses::Value::FrameDataFrameIndex);
+    memcpy(&d.frame_index,
+        static_cast<uint8_t*>(frame_data) + frame_index_offset,
         sizeof(d.frame_index));
     if (g_remaster_fsr_state != state ||
         g_remaster_fsr_guards_stale.exchange(false, std::memory_order_acq_rel)) {
