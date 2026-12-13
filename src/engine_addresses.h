@@ -406,14 +406,77 @@ inline constexpr uint8_t kScreenShadowNoiseReadContext502Bytes[] = {
 inline constexpr PerRemaster<Signature> kScreenShadowNoiseReadContextBytes{
     {sig(kScreenShadowNoiseReadContext501Bytes), sig(kScreenShadowNoiseReadContext501Bytes),
         sig(kScreenShadowNoiseReadContext502Bytes)}};
-// Base register (x86 number) of the screen-shadow load: r14 (14) or rsi (6).
-// The GTAO load always uses r14.
-inline constexpr uint8_t kFrameNoiseBaseR14 = 14;
+// Base register (x86 number) of a frame-data noise load: rsi (6), rdi (7),
+// r13 (13) or r14 (14). The GTAO load always uses r14.
 inline constexpr uint8_t kFrameNoiseBaseRsi = 6;
+inline constexpr uint8_t kFrameNoiseBaseRdi = 7;
+inline constexpr uint8_t kFrameNoiseBaseR13 = 13;
+inline constexpr uint8_t kFrameNoiseBaseR14 = 14;
 inline constexpr PerRemaster<uint8_t> kScreenShadowNoiseReadBase{
     {kFrameNoiseBaseR14, kFrameNoiseBaseR14, kFrameNoiseBaseRsi}};
-// Longest replaced load: mov reg,[r14+disp32] (7 bytes; through rsi 6).
+// Longest replaced load: mov reg,[r13|r14+disp32] (7 bytes; rsi|rdi 6).
 inline constexpr size_t kFrameNoiseReadBytes = 7;
+
+// Additional Remaster FrameData+RenderCounter reads outside the GTAO and
+// primary ScreenShadow sites (all 5.02-only).
+struct FrameNoiseReadSite {
+    const char* name;
+    uintptr_t context_rva;
+    Signature context;
+    uintptr_t read_rva;
+    uint8_t base_register;
+    bool destination_edx;
+};
+
+struct FrameNoiseReadSites {
+    const FrameNoiseReadSite* sites;
+    size_t count;
+};
+
+// Second ScreenShadows CB read ([rsi+0xD40] -> [rbp-0x50]), unconditional.
+inline constexpr uint8_t kScreenShadowNoise2Context502Bytes[] = {
+    0x44, 0x89, 0x65, 0x9C, 0x8B, 0x86, 0x40, 0x0D, 0x00, 0x00, 0x89, 0x45,
+    0xB0};
+// RenderNormalEpilogueTaskBatch ([rdi+0xD40] -> edx -> [rsp+0x58]).
+inline constexpr uint8_t kEpilogueNoiseContext502Bytes[] = {
+    0x89, 0x55, 0x94, 0x89, 0x55, 0xE4, 0x8B, 0x97, 0x40, 0x0D, 0x00, 0x00,
+    0x89, 0x54, 0x24, 0x58};
+// Quarter-res ping-pong pass shader constant ([r13+0xD40] -> eax).
+inline constexpr uint8_t kQuarterResNoiseContext502Bytes[] = {
+    0x42, 0x8B, 0x8C, 0x01, 0x74, 0xE0, 0x07, 0x00, 0x41, 0x8B, 0x85, 0x40,
+    0x0D, 0x00, 0x00, 0x48, 0x8D, 0x54, 0x24, 0x30};
+// HairWorks TAA/FSR/DLSS counter reads ([r13+0xD40] -> eax).
+inline constexpr uint8_t kHairWorksNoise1Context502Bytes[] = {
+    0x49, 0x3B, 0xC4, 0x75, 0x1D, 0x41, 0x8B, 0x85, 0x40, 0x0D, 0x00, 0x00,
+    0x41, 0x39, 0x87, 0xB0, 0x01, 0x00, 0x00};
+inline constexpr uint8_t kHairWorksNoise2Context502Bytes[] = {
+    0x88, 0x45, 0x81, 0x41, 0x8B, 0x85, 0x40, 0x0D, 0x00, 0x00, 0x89, 0x44,
+    0x24, 0x7C};
+inline constexpr uint8_t kHairWorksNoise3Context502Bytes[] = {
+    0x85, 0xC0, 0x78, 0x15, 0x41, 0x8B, 0x85, 0x40, 0x0D, 0x00, 0x00, 0x4D,
+    0x89, 0xA7, 0xA8, 0x01, 0x00, 0x00};
+
+inline constexpr FrameNoiseReadSite kExtraFrameNoiseReads502[] = {
+    {"ScreenShadowNoiseRead2", 0x01C77643,
+        sig(kScreenShadowNoise2Context502Bytes), 0x01C77647, kFrameNoiseBaseRsi,
+        false},
+    {"EpilogueNoiseRead", 0x01C17518, sig(kEpilogueNoiseContext502Bytes),
+        0x01C1751E, kFrameNoiseBaseRdi, true},
+    {"QuarterResNoiseRead", 0x01CD095B, sig(kQuarterResNoiseContext502Bytes),
+        0x01CD0963, kFrameNoiseBaseR13, false},
+    {"HairWorksNoiseRead1", 0x01D03BFE, sig(kHairWorksNoise1Context502Bytes),
+        0x01D03C03, kFrameNoiseBaseR13, false},
+    {"HairWorksNoiseRead2", 0x01D048E1, sig(kHairWorksNoise2Context502Bytes),
+        0x01D048E4, kFrameNoiseBaseR13, false},
+    {"HairWorksNoiseRead3", 0x01D049C8, sig(kHairWorksNoise3Context502Bytes),
+        0x01D049CC, kFrameNoiseBaseR13, false},
+};
+
+inline constexpr PerRemaster<FrameNoiseReadSites> kExtraFrameNoiseReads{
+    {FrameNoiseReadSites{}, FrameNoiseReadSites{},
+        FrameNoiseReadSites{kExtraFrameNoiseReads502,
+            sizeof(kExtraFrameNoiseReads502) /
+                sizeof(kExtraFrameNoiseReads502[0])}}};
 
 // [FEATURE:REMASTER-FSR-PER-EYE 1/7] 5.01 FSR upscale dispatch, the only
 // caller of ffxDispatch with FFX_API_DISPATCH_DESC_TYPE_UPSCALE (0x01C66C3D).
@@ -1377,7 +1440,7 @@ struct CodeCheck {
     uintptr_t rva;
     Signature bytes;
 };
-inline constexpr size_t kMaxCodeChecks = 96;
+inline constexpr size_t kMaxCodeChecks = 128;
 struct CodeCheckList {
     CodeCheck checks[kMaxCodeChecks];
     size_t count;
@@ -1452,6 +1515,11 @@ constexpr CodeCheckList code_checks(game_build::Build build) {
         at(build, kGtaoNoiseReadContextBytes));
     add("ScreenShadowNoiseReadContext", at(build, kScreenShadowNoiseReadContextRva),
         at(build, kScreenShadowNoiseReadContextBytes));
+    const FrameNoiseReadSites extra_noise = at(build, kExtraFrameNoiseReads);
+    for (size_t i = 0; i < extra_noise.count; ++i) {
+        add(extra_noise.sites[i].name, extra_noise.sites[i].context_rva,
+            extra_noise.sites[i].context);
+    }
     add_sites("TemporalCameraSnapshotCall", at(build, kTemporalCameraSnapshotCalls));
     const uintptr_t fsr_dispatch = rva(build, Function::FsrUpscaleDispatch);
     add("FsrAfterFlagTest",

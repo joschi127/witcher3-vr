@@ -310,6 +310,21 @@ int main() {
             require(read_rva == context_rva + 2 && context.size > 2 + 6 &&
                     context.bytes[2] == (base == addresses::kFrameNoiseBaseR14 ? 0x41 : 0x8B),
                 "screen-shadow noise load matches its base register");
+            const auto extra_noise = addresses::at(build, addresses::kExtraFrameNoiseReads);
+            for (size_t i = 0; i < extra_noise.count; ++i) {
+                const auto& site = extra_noise.sites[i];
+                const bool rex_b = site.base_register >= 8;
+                const size_t load_len = rex_b ? 7 : 6;
+                const size_t offset = site.read_rva - site.context_rva;
+                const uint8_t modrm = static_cast<uint8_t>(
+                    0x80 | ((site.destination_edx ? 2 : 0) << 3) | (site.base_register & 7));
+                require(site.read_rva >= site.context_rva &&
+                        offset + load_len <= site.context.size &&
+                        site.context.bytes[offset] == (rex_b ? 0x41 : 0x8B) &&
+                        site.context.bytes[offset + (rex_b ? 1 : 0)] == 0x8B &&
+                        site.context.bytes[offset + (rex_b ? 2 : 1)] == modrm,
+                    "extra frame noise site matches its encoded load");
+            }
         }
         require(addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordOffset) +
                     addresses::value(Build::Remaster502, addresses::Value::TemporalCameraRecordBytes) ==

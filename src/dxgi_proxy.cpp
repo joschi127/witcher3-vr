@@ -48765,42 +48765,48 @@ uint32_t __fastcall pair_noise_counter(void* frame_data, uint32_t original) {
     return index;
 }
 
-// Replaces the 7-byte `mov edx|eax, [r14+counter]` at |site| (counter =
-// FrameDataRenderCounter, 0xC40 on 5.01) with a call to a stub (plus a 2-byte
-// nop). The stub saves the flags and every volatile register except the
-// destination (xmm0-5 included: the passes keep values in them across the
-// load), calls pair_noise_counter(r14, [r14+counter]) and
-// puts its result in the destination, zero-extended like the original load.
-// It sits within rel32 reach of the site and has unwind data.
+// Replaces the 6- or 7-byte `mov edx|eax, [base+counter]` at |site| with a
+// call to a stub (plus 1- or 2-byte nop). The stub saves the flags and every
+// volatile register except the destination (xmm0-5 included: the passes keep
+// values in them across the load), calls pair_noise_counter(base,
+// [base+counter]) and puts its result in the destination, zero-extended like
+// the original load. It sits within rel32 reach of the site and has unwind
+// data.
 bool install_frame_noise_read_stub(
     uint8_t* site, bool destination_edx, uint8_t base_register) {
-    // mov edx|eax,[r14|rsi+disp32] with the build's render counter offset:
-    // 41 8B 96|86 disp32 through r14, 8B 96|86 disp32 through rsi.
+    // mov edx|eax,[base+disp32] with the build's render counter offset:
+    // optional REX 0x41 for r13/r14, 0x8B, ModR/M (mod=10, reg=2|0, rm=base&7).
     namespace addresses = w3vr::engine_addresses;
-    if (base_register != addresses::kFrameNoiseBaseR14 &&
-        base_register != addresses::kFrameNoiseBaseRsi) {
+    if (base_register != addresses::kFrameNoiseBaseRsi &&
+        base_register != addresses::kFrameNoiseBaseRdi &&
+        base_register != addresses::kFrameNoiseBaseR13 &&
+        base_register != addresses::kFrameNoiseBaseR14) {
         return false;
     }
-    const bool base_r14 = base_register == addresses::kFrameNoiseBaseR14;
+    const bool rex_b = base_register >= 8;
+    const uint8_t base_low = base_register & 0x07;
+    const uint8_t reg_field = destination_edx ? 2 : 0;
     const uint32_t counter = static_cast<uint32_t>(engine_frame_offset(
         addresses::Value::FrameDataRenderCounter));
     uint8_t load[addresses::kFrameNoiseReadBytes] = {};
     size_t load_bytes = 0;
-    if (base_r14) {
+    if (rex_b) {
         load[load_bytes++] = 0x41;
     }
     load[load_bytes++] = 0x8B;
-    load[load_bytes++] = static_cast<uint8_t>(destination_edx ? 0x96 : 0x86);
+    load[load_bytes++] = static_cast<uint8_t>(0x80 | (reg_field << 3) | base_low);
     memcpy(load + load_bytes, &counter, sizeof(counter));
     load_bytes += sizeof(counter);
-    // The stub's own load is always 7 bytes (an empty REX 0x40 for rsi), so
-    // the call offsets below stay fixed.
+    // The stub's own load is always 7 bytes (an empty REX 0x40 when rex_b is
+    // false), so the call offsets below stay fixed.
     uint8_t load_edx[addresses::kFrameNoiseReadBytes] = {
-        static_cast<uint8_t>(base_r14 ? 0x41 : 0x40), 0x8B, 0x96};
+        static_cast<uint8_t>(rex_b ? 0x41 : 0x40), 0x8B,
+        static_cast<uint8_t>(0x80 | (2 << 3) | base_low)};
     memcpy(load_edx + 3, &counter, sizeof(counter));
-    // mov rcx,r14 | mov rcx,rsi
+    // mov rcx, base (REX.W | (rex_b ? REX.R : 0), 0x89, mod=11 reg=base rm=rcx(1)).
     const uint8_t base_move[] = {
-        static_cast<uint8_t>(base_r14 ? 0x4C : 0x48), 0x89, 0xF1};
+        static_cast<uint8_t>(rex_b ? 0x4C : 0x48), 0x89,
+        static_cast<uint8_t>(0xC0 | (base_low << 3) | 1)};
     if (site == nullptr || counter == 0 ||
         memcmp(site, load, load_bytes) != 0) {
         return false;
@@ -48889,11 +48895,11 @@ bool install_frame_noise_read_stub(
     if (!RtlAddFunctionTable(function, 1, reinterpret_cast<DWORD64>(stub))) {
         log_line("Pair noise stub unwind data not registered (stub still used)");
     }
-    // call stub, then a 2-byte (r14) or 1-byte (rsi) nop up to the next
+    // call stub, then a 2-byte (rex_b) or 1-byte (rsi/rdi) nop up to the next
     // instruction.
     uint8_t patch[addresses::kFrameNoiseReadBytes] = {
         0xE8, 0, 0, 0, 0, 0x66, 0x90};
-    if (!base_r14) {
+    if (!rex_b) {
         patch[5] = 0x90;
     }
     memcpy(patch + 1, &rel, sizeof(rel));
@@ -48987,9 +48993,22 @@ void install_remaster_pair_temporal_hooks() {
         const bool shadow = shadow_matches && install_frame_noise_read_stub(
             module + addresses::at(build, addresses::kScreenShadowNoiseReadRva), false,
             addresses::at(build, addresses::kScreenShadowNoiseReadBase));
-        log_line("Pair noise gtao=%d (code %d) screen_shadows=%d (code %d)",
+        const auto extra_sites = addresses::at(build, addresses::kExtraFrameNoiseReads);
+        size_t extra_matched = 0;
+        size_t extra_patched = 0;
+        for (size_t i = 0; i < extra_sites.count; ++i) {
+            const auto& site = extra_sites.sites[i];
+            if (code_matches(site.context_rva, site.context) && site.read_rva != 0) {
+                ++extra_matched;
+                if (install_frame_noise_read_stub(module + site.read_rva,
+                        site.destination_edx, site.base_register)) {
+                    ++extra_patched;
+                }
+            }
+        }
+        log_line("Pair noise gtao=%d (code %d) screen_shadows=%d (code %d) extra=%zu/%zu",
             gtao ? 1 : 0, gtao_matches ? 1 : 0, shadow ? 1 : 0,
-            shadow_matches ? 1 : 0);
+            shadow_matches ? 1 : 0, extra_patched, extra_matched);
     }
 }
 
