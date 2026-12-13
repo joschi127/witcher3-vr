@@ -15,6 +15,16 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 ## Bugs
 
+### FSR per eye on 5.02: grass shimmers, image slightly washed out, eyes do not match
+- Headset check of v0.9.8v2-remastered.7 on 5.02 (2026-12-13, AMD, Pico 4 over Virtual Desktop): with
+  FSR per eye grass shimmers clearly, the image looks slightly washed out and the two eyes do not
+  quite match. The game's sharpening (`[PostProcess] SharpenStrength`, new in 5.02, default Low) and
+  the texture quality make no visible difference. An NVIDIA user (#35) reports FSR on 5.02 as much
+  sharper than on 5.01 but grainy and unstable; DLSS per eye and FXAA look unchanged there.
+- Suspect: the per-eye FSR history gets wrong previous-frame camera data on 5.02 (the 5.02 temporal
+  camera record path, `ff0b915`), so FSR reprojects with the other eye's or a stale camera. Next step:
+  headless comparison of 5.01 and 5.02 with `[debug] history_event_log=1`.
+
 ### Distant water switches between blue and white depending on head pose
 - River seen from the Kaer Morhen balcony. It shows either blue or white. Holding the head still
   keeps the current state; moving the head switches it. Some head poses show white in the left eye
