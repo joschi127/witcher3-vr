@@ -1327,6 +1327,18 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
     between eyes) and distant forest diff dropped by 26%/27%.
 - Headset verification (2026-12-14, 5.02, Pico 4 over Virtual Desktop): shimmering is gone in both
   FSR Native AA (`FSR2Quality=1`) and FSR Quality (`FSR2Quality=2`).
-- Note: a dialogue/horse-riding cutscene state bug observed near the bridge on 5.02 was isolated
-  via A/B runs (with mods, without mods, flat mode, and pure vanilla 5.02 without `dxgi.dll` or
-  `mods/`): it reproduces identically in pure vanilla 5.02 and is not caused by the mod.
+
+## 2026-12-14: Mounted save load desync fix (#37)
+
+- Loading a save made while mounted on Roach spawned Geralt on foot instead of mounted, caused
+  whistling for Roach to snap Geralt straight onto the horse, and broke downstream cutscenes (such
+  as the White Orchard bridge/Bram dialogue, where gameplay horse controls stayed active) whenever
+  a save was made in that desynchronized state.
+- Isolated via pure-vanilla vs. per-mod runs on 5.01 (using an unmodded mounted 5.01 save):
+  pure vanilla, `modWitcher3VRHUDEditor` alone, and `modWitcher3VRFirstPerson` alone all load
+  mounted; `modWitcher3VRStateBridge` alone triggers the bug via `W3VR_PublishStateBridgeChange`
+  writing `camera.fov += 4224.0f` during save load.
+- Fix: gate `W3VR_PublishStateBridgeChange` on `player.w3vr_fp_native_first_person_active`, keeping
+  `CCustomCamera.fov` untouched during save restore and throughout third-person play.
+- Verified on 5.01 and 5.02 with a mounted bridge save (loads mounted on Roach on both builds) and
+  on 5.02 through the Bram dialogue cutscene (clean dialogue, no horse HUD or riding through scene).

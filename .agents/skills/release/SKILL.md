@@ -71,6 +71,6 @@ install tests, `git push`, tagging, and `gh release create`.
    pre-release):
    ```powershell
    gh release create <version> tmp/releases/<zip> tmp/releases/<sha256> `
-     --target <commit> --title "<version>" --notes-file docs/releases/<version>.md
+     --repo joschi127/witcher3-vr --title "<version>" --notes-file docs/releases/<version>.md
    ```
 4. Report the release URL, commit hash, SHA-256, and verification summary.
