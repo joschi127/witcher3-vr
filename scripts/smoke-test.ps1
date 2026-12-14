@@ -31,7 +31,9 @@ param(
     [string[]] $IniSet = @(),
 
     # OpenXR runtime manifest for the game process only (sets XR_RUNTIME_JSON), e.g. the SteamVR
-    # runtime with its null driver for a headset-free OpenXR run. The system runtime is unchanged.
+    # runtime with its null driver or the standalone openxr-null-runtime
+    # (https://github.com/joschi127/openxr-null-runtime, openxr_null_runtime.json; configurable via
+    # OXR_NULL_SIZE, OXR_NULL_RATE, OXR_NULL_IPD, OXR_NULL_FOV). The system runtime is unchanged.
     [string] $OpenXrRuntimeJson
 )
 
