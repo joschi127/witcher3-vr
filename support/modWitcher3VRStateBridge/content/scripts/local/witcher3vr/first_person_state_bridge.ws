@@ -130,7 +130,16 @@ function W3VR_PublishStateBridgeChange(
 ) {
   var camera: CCustomCamera;
 
-  if (!player || stateCode < 1 || stateCode > 11) {
+  // Only tag CCustomCamera.fov while first-person mode is active. Writing the
+  // 4096+ FOV marker during save load or in third person leaves an extreme FOV
+  // on the camera during save restore, which prevents REDengine from restoring
+  // Geralt mounted on Roach (issue #37).
+  if (
+    !player ||
+    !player.w3vr_fp_native_first_person_active ||
+    stateCode < 1 ||
+    stateCode > 11
+  ) {
     return;
   }
   if (
