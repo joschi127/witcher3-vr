@@ -12,6 +12,13 @@ remain authoritative for everything not port-specific.
 "The maintainer" below is the repository owner, who decides on side effects, pushes and
 upstream contact.
 
+**Language:** Code, documentation, comments, commit messages, and filenames in the repository are
+always in English. Only git-ignored local notes under `local/` may use the maintainer's preferred
+language.
+
+**Skills:** Reusable multi-step agent workflows live under `.agents/skills/<name>/SKILL.md`
+(English names and contents).
+
 ## Local notes (git-ignored)
 
 Machine-specific paths, the current state and the to-do list live outside git, under `local/`

@@ -1,5 +1,5 @@
 ---
-name: autonome-session
+name: autonomous-session
 description: >-
   Workflow for running an autonomous multi-step work session in this repository:
   collect approvals and open decisions upfront in one bundled dialog, execute
@@ -7,7 +7,7 @@ description: >-
   and report results plus assumptions and follow-up questions at the end.
 ---
 
-# Autonome Session
+# Autonomous Session
 
 Use this workflow when the maintainer asks for an autonomous work session (for
 example when away from the PC or headset).
