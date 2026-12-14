@@ -1304,3 +1304,29 @@ same DLL) passed with the record builder hooked as before.
 Open: headset check on 5.02 (HUD lock, cinema, FSR/DLSS per eye, shadows), 4.04 regression run,
 mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
 `HdrPerformanceModeEnabled`, `RenderSettingsVersion` and others).
+
+## 2026-12-13/14: FSR per eye shimmer fix on 5.02 (#35, #36)
+
+- Headset check of v0.9.8v2-remastered.7 on 5.02 showed noticeable grass/horizon shimmering and
+  eye mismatch with FSR per eye, while 5.01 looked steady.
+- `4c15b25`: FSR per eye now reads the frame index from the build-specific offset (`0xD44` on 5.02,
+  `0xC44` on 5.01/5.01c) instead of a hardcoded 5.01 offset.
+- `521aaa6`: 5.02 introduced six additional un-paired reads of `FrameData+0xD40` (`RenderCounter`)
+  not present in 5.01 (second screen-shadow noise pass, epilogue noise, quarter-res noise, and
+  three HairWorks noise reads). Because the two eyes of a stereo pair saw different noise counter
+  values, per-eye FSR temporal accumulation shimmered and diverged between eyes. All six sites are
+  now patched through the generalized `install_frame_noise_read_stub` (`rsi`, `rdi`, `r13`, `r14`).
+- Address check: 86/86 on 5.02, 77/77 on 5.01 and 5.01c (`0 failed`). Unit tests (`ctest`):
+  100/100 passed.
+- Headless verification:
+  - SteamVR null driver: 5.01 regression (`extra=0/0`, 12/12 captures) and 5.02 (`extra=6/6`,
+    12/12 captures); still-scene inter-frame diff in the lower half dropped from `0.00405/0.00500`
+    to `0.00167/0.00169`.
+  - Standalone `openxr-null-runtime` (asymmetric VDXR-like FOV, micro-motion yaw sweep): horizon
+    band inter-frame diff dropped by 47%/56% (`0.00193/0.00238` -> `0.00102/0.00104`, symmetric
+    between eyes) and distant forest diff dropped by 26%/27%.
+- Headset verification (2026-12-14, 5.02, Pico 4 over Virtual Desktop): shimmering is gone in both
+  FSR Native AA (`FSR2Quality=1`) and FSR Quality (`FSR2Quality=2`).
+- Note: a dialogue/horse-riding cutscene state bug observed near the bridge on 5.02 was isolated
+  via A/B runs (with mods, without mods, flat mode, and pure vanilla 5.02 without `dxgi.dll` or
+  `mods/`): it reproduces identically in pure vanilla 5.02 and is not caused by the mod.

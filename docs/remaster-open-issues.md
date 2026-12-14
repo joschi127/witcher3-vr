@@ -15,16 +15,6 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 ## Bugs
 
-### FSR per eye on 5.02: grass shimmers, image slightly washed out, eyes do not match
-- Headset check of v0.9.8v2-remastered.7 on 5.02 (2026-12-13, AMD, Pico 4 over Virtual Desktop): with
-  FSR per eye grass shimmers clearly, the image looks slightly washed out and the two eyes do not
-  quite match. The game's sharpening (`[PostProcess] SharpenStrength`, new in 5.02, default Low) and
-  the texture quality make no visible difference. An NVIDIA user (#35) reports FSR on 5.02 as much
-  sharper than on 5.01 but grainy and unstable; DLSS per eye and FXAA look unchanged there.
-- Suspect: the per-eye FSR history gets wrong previous-frame camera data on 5.02 (the 5.02 temporal
-  camera record path, `ff0b915`), so FSR reprojects with the other eye's or a stale camera. Next step:
-  headless comparison of 5.01 and 5.02 with `[debug] history_event_log=1`.
-
 ### Distant water switches between blue and white depending on head pose
 - River seen from the Kaer Morhen balcony. It shows either blue or white. Holding the head still
   keeps the current state; moving the head switches it. Some head poses show white in the left eye
@@ -64,7 +54,8 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 ## Untested
 
-- **5.01c and 5.02 in a headset** (headless null-HMD runs passed; headset check in #36).
+- **5.01c in a headset** (headless null-HMD run passed). 5.02 was checked in the headset with FSR
+  per eye (Quality and Native AA, 2026-12-14); longer 5.02 playthrough coverage is still in progress.
 - **DLSS per eye on 5.02** (#35) and DLSS under Proton on 5.02 (5.02 no longer blocks Streamline
   under Wine; the mod's bypass is not needed there).
 - The cutscene camera light fix (`64b7aad`: camera-attached lights keep the cutscene camera's yaw
@@ -92,8 +83,9 @@ Details and dates in `remaster-port-status.md`. On 5.01, Pico 4 over Virtual Des
   cutscenes and dialogues, fire and smoke.
 - Controller-locked HUD including subtitles in Full VR cutscenes (2026-11-15); world-locked
   loading screen pictures; no flash at camera cuts with FSR per eye.
-- FSR per eye (since 2026-10-25); system menu as one view without double image and sun shadows
-  identical in both eyes (2026-11-18).
+- FSR per eye (since 2026-10-25 on 5.01; verified on 5.02 in both Quality and Native AA on
+  2026-12-14); system menu as one view without double image and sun shadows identical in both eyes
+  (2026-11-18).
 - Ongoing playthrough since 2026-10-19 without blockers (on 5.01, continued on the latest 5.x
   patch).
 - On NVIDIA (one user, RTX 5090, SteamVR): DLSS per eye, and the controller-locked HUD with DLSS,
