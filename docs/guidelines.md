@@ -232,6 +232,13 @@ restores the INI it changes; the routine above covers everything else. `linux/w3
 the routine itself for the game folder and the saves (backups in the run folder, restore checked
 against sha256, changed saves moved into the run folder) and only compares `dx12user.settings`.
 
+**Launching the game for a manual headset session from an agent shell:** Some agent runners bind
+shell commands to a Windows Job Object and terminate child processes as soon as the command exits.
+When launching `witcher3.exe` for the maintainer (for example via a local start script), run the
+command as a background/daemon task that stays alive waiting on the game process (e.g.
+`Wait-Process -Name witcher3`) instead of exiting right after `Start-Process`, so the game is not
+terminated while the maintainer is testing.
+
 Pin the game to a supported build on development and test machines and turn off automatic updates:
 GOG Galaxy auto-update off (and roll back to the previous version where needed), Heroic "Keep game
 at specific version" (for example 5.01), Steam the matching branch and "Only update this game when I
