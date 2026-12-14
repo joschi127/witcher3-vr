@@ -104,7 +104,7 @@ Details: [port status log](docs/remaster-port-status.md) and
 | Mode | What it offers | Anti-aliasing and upscaling |
 | --- | --- | --- |
 | **Stereo** *(recommended)* | Both eyes are rendered every frame for the best image consistency. Preferred setup: combine with FSR or DLSS upscaling, and reduce the FOV slightly (e.g. via Virtual Desktop FOV tangent) on smaller hardware. | No AA, FXAA, FSR per eye (5.x), DLSS/DLAA, or TAAU (4.04) |
-| AER + AFW *(4.04 only)* | Alternate-eye rendering with frame warping for higher frame rates on 4.04; not recommended over Stereo with upscaling and FOV reduction. | TAAU, DLSS or DLAA |
+| AER + AFW *(4.04 only)* | Probably the fastest stereo option if your PC cannot run full Stereo smoothly enough; not recommended over Stereo with upscaling and FOV reduction. | TAAU, DLSS or DLAA |
 | Mono | The lightest mode. It has no stereo depth, but can be useful on slower systems. | No AA, FXAA, FSR (5.x), DLSS/DLAA, or TAAU (4.04) |
 
 Asymmetric projection is enabled by default. Press `F2` to switch temporarily to symmetric projection if needed. This toggle is intended for testing and may be removed in a future release.
