@@ -150,13 +150,14 @@ game folder. Add Defender exclusions for the build directory and the installed `
   LOAD GAME). In unattended runs the game window is usually not in the foreground on Windows;
   that is fine.
   `-IniSet 'openxr.enabled=1,openxr.hmd_roll_scale=0'` plus
-  `-OpenXrRuntimeJson <manifest>` runs the full OpenXR/dual-render path without a headset. Supported
-  manifests are SteamVR's `steamxr_win64.json` with its null driver (setup in
-  `docs/remaster-port-status.md`, 2026-10-13) or the standalone
+  `-OpenXrRuntimeJson <manifest>` runs the full OpenXR/dual-render path without a headset. The
+  **recommended primary runtime** is the standalone
   [openxr-null-runtime](https://github.com/joschi127/openxr-null-runtime)
-  (`openxr_null_runtime.json`, no SteamVR required; resolution, pacing, IPD, and symmetric or
-  asymmetric per-eye FOVs can be set via `OXR_NULL_SIZE`, `OXR_NULL_RATE`, `OXR_NULL_IPD`, and
-  `OXR_NULL_FOV`). With a SteamVR runtime the script refuses to start when the null driver is not set
+  (`openxr_null_runtime.json`, no SteamVR required; resolution, pacing, IPD, symmetric or
+  asymmetric per-eye FOVs, dynamic input, and direct swapchain PNG readback can be configured via
+  `OXR_NULL_*` environment variables). SteamVR's `steamxr_win64.json` with its null driver (setup
+  in `docs/remaster-port-status.md`, 2026-10-13) remains supported as a fallback; with a SteamVR
+  runtime the script refuses to start when the null driver is not set
   up in `steamvr.vrsettings` (SteamVR updates or a real headset session can switch it off), and a
   run with a runtime fails when no OpenXR session or dual render started. A `flight_dump` script action writes the flight recorders and, with
   `[debug] thread_stack_sampler=1`, a render-thread CPU profile to the log. An `hmd <yaw> <pitch>`

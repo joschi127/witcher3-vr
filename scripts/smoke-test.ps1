@@ -30,10 +30,11 @@ param(
     # Existing keys are replaced in place, missing keys are appended to their section.
     [string[]] $IniSet = @(),
 
-    # OpenXR runtime manifest for the game process only (sets XR_RUNTIME_JSON), e.g. the SteamVR
-    # runtime with its null driver or the standalone openxr-null-runtime
-    # (https://github.com/joschi127/openxr-null-runtime, openxr_null_runtime.json; configurable via
-    # OXR_NULL_SIZE, OXR_NULL_RATE, OXR_NULL_IPD, OXR_NULL_FOV). The system runtime is unchanged.
+    # OpenXR runtime manifest for the game process only (sets XR_RUNTIME_JSON). Recommended: the
+    # standalone openxr-null-runtime (https://github.com/joschi127/openxr-null-runtime,
+    # openxr_null_runtime.json; configurable via OXR_NULL_SIZE, OXR_NULL_RATE, OXR_NULL_IPD,
+    # OXR_NULL_FOV, OXR_NULL_CONTROL/PIPE, OXR_NULL_CAPTURE_DIR). SteamVR's steamxr_win64.json
+    # with its null driver is also supported as a fallback. The system runtime is unchanged.
     [string] $OpenXrRuntimeJson
 )
 
