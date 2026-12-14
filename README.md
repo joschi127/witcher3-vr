@@ -14,7 +14,7 @@ This fork supports both the latest Next-Gen version (4.04) and the Remastered ve
 Support for Next-Gen may be dropped in a later release once Remastered support is stable and has
 all essential features.
 
-Play The Witcher 3 in VR with configurable stereo rendering, a movable VR HUD, first-person gameplay, cinema modes, DLSS, DLAA and TAAU support, optional frame generation, ReShade and OptiScaler integration. On Remastered 5.x only a subset is available so far; see [Remastered (5.x) status](#remastered-5x-status) below.
+Play The Witcher 3 in VR with configurable stereo rendering, a movable VR HUD, first-person gameplay, cinema modes, FSR, DLSS, DLAA and TAAU support, optional frame generation, ReShade and OptiScaler integration. On Remastered 5.x only a subset is available so far; see [Remastered (5.x) status](#remastered-5x-status) below.
 
 Its DX12 and VR architecture was informed by
 [REFramework](https://github.com/praydog/REFramework) and
@@ -103,9 +103,9 @@ Details: [port status log](docs/remaster-port-status.md) and
 
 | Mode | What it offers | Anti-aliasing and upscaling |
 | --- | --- | --- |
-| AER + AFW | The fastest stereo option. Best when you need the highest frame rate. | TAAU, DLSS or DLAA |
-| Stereo | Both eyes are rendered every frame. Better image consistency at a higher performance cost. | No AA, FXAA, TAAU, DLSS or DLAA |
-| Mono | The lightest mode. It has no stereo depth, but can be useful on slower systems. | No AA, FXAA, TAAU, DLSS or DLAA |
+| **Stereo** *(recommended)* | Both eyes are rendered every frame for the best image consistency. Preferred setup: combine with FSR or DLSS upscaling, and reduce the FOV slightly (e.g. via Virtual Desktop FOV tangent) on smaller hardware. | No AA, FXAA, FSR per eye (5.x), DLSS/DLAA, or TAAU (4.04) |
+| AER + AFW *(4.04 only)* | Alternate-eye rendering with frame warping for higher frame rates on 4.04; not recommended over Stereo with upscaling and FOV reduction. | TAAU, DLSS or DLAA |
+| Mono | The lightest mode. It has no stereo depth, but can be useful on slower systems. | No AA, FXAA, FSR (5.x), DLSS/DLAA, or TAAU (4.04) |
 
 Asymmetric projection is enabled by default. Press `F2` to switch temporarily to symmetric projection if needed. This toggle is intended for testing and may be removed in a future release.
 
