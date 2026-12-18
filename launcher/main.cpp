@@ -878,7 +878,25 @@ void ConfigureRemasteredSettingsForVr() {
             MB_OK | MB_ICONWARNING);
         return;
     }
-    if (!w3vr::ConfigureRemasteredGameSettingsForVr(g_app.paths, error) ||
+    const int choice = MessageBoxW(
+        g_app.window,
+        L"Choose a Remastered 5.x VR graphics preset:\n\n"
+        L"Yes  =  Default VR baseline (recommended for most GPUs: High textures, "
+        L"Bloom/RT/HDR off, Sharpen Low, VR subtitle scales, Borderless Fullscreen; "
+        L"keeps your current shadow and foliage levels).\n\n"
+        L"No   =  High VR preset (also sets shadows, foliage, LOD, and GTAO "
+        L"to validated High VR values for stronger GPUs).\n\n"
+        L"Cancel = Do not change dx12user.settings.",
+        L"Configure Settings for VR (5.x)",
+        MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (choice == IDCANCEL) {
+        SetStatus(L"Settings unchanged.");
+        return;
+    }
+    const w3vr::RemasteredVrPreset preset = choice == IDNO
+        ? w3vr::RemasteredVrPreset::High
+        : w3vr::RemasteredVrPreset::Default;
+    if (!w3vr::ConfigureRemasteredGameSettingsForVr(g_app.paths, error, preset) ||
         !w3vr::SaveConfiguration(g_app.paths, state, error)) {
         MessageBoxW(g_app.window, error.c_str(), L"Configuration failed",
             MB_OK | MB_ICONERROR);
@@ -886,17 +904,20 @@ void ConfigureRemasteredSettingsForVr() {
     }
     g_app.loaded = state;
     EnableWindow(Item(IdRestoreOriginal), TRUE);
+    const std::wstring preset_label = preset == w3vr::RemasteredVrPreset::High
+        ? L"High" : L"Default";
     SetStatus(auto_unavailable
-        ? L"Remastered VR settings applied. Headset not reachable: the AUTO "
-          L"resolution is read on Save & Launch with the headset connected."
+        ? (L"Remastered VR settings (" + preset_label +
+           L") applied. Headset not reachable: the AUTO resolution is read on "
+           L"Save & Launch with the headset connected.")
         : state.dlss_per_eye
-        ? L"Remastered VR settings applied (DLSS per eye; ray tracing, light "
-          L"shafts, frame generation and HDR off). Press Save & Launch to play."
+        ? (L"Remastered VR settings (" + preset_label +
+           L", DLSS per eye) applied. Press Save & Launch to play.")
         : state.fsr_per_eye
-        ? L"Remastered VR settings applied (FSR per eye; ray tracing, light "
-          L"shafts, frame generation and HDR off). Press Save & Launch to play."
-        : L"Remastered VR settings applied (FXAA; ray tracing, light shafts, "
-          L"frame generation and HDR off). Press Save & Launch to play.");
+        ? (L"Remastered VR settings (" + preset_label +
+           L", FSR per eye) applied. Press Save & Launch to play.")
+        : (L"Remastered VR settings (" + preset_label +
+           L", FXAA) applied. Press Save & Launch to play."));
 }
 
 void ConfigureSettingsForVr() {
