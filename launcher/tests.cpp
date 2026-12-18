@@ -824,6 +824,10 @@ void TestReleaseDefaults() {
         "lightweight performance logging must default to disabled");
     Require(!defaults.renderdoc_enabled,
         "RenderDoc must default to disabled");
+    Require(defaults.spectator_enabled && defaults.spectator_eye == 1 &&
+        defaults.spectator_fov == 90.0f && defaults.spectator_fullscreen &&
+        defaults.spectator_hud == 1,
+        "Spectator view must default to enabled, right eye, 90 deg, fullscreen, Fixed 2D HUD");
 }
 
 void TestVrProfileHighShadows() {

@@ -146,6 +146,11 @@ struct LauncherState {
     bool route_logging{};
     bool performance_logging{};
     bool renderdoc_enabled{};
+    bool spectator_enabled{true};
+    int spectator_eye{1};
+    float spectator_fov{90.0f};
+    bool spectator_fullscreen{true};
+    int spectator_hud{1};
     // Detected game edition (not stored in the INI). Remastered 5.x supports
     // Stereo/Mono with FXAA or per-eye FSR and uses different AAMode values.
     bool remastered{};
