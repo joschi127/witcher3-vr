@@ -118,6 +118,45 @@ inline int clamp_spectator_eye(int eye) {
     return eye <= 0 ? 0 : 1;
 }
 
+enum class HudMode : int {
+    Off = 0,
+    Fixed2D = 1,
+    VrHud = 2,
+};
+
+inline int clamp_spectator_hud_mode(int mode) {
+    if (mode <= 0) return 0;
+    if (mode >= 2) return 2;
+    return 1;
+}
+
+inline BlitLayout compute_hud_overlay_layout(
+    uint32_t hud_width, uint32_t hud_height,
+    uint32_t window_width, uint32_t window_height) {
+    BlitLayout out{};
+    out.clear_background = false;
+    if (hud_width == 0 || hud_height == 0 ||
+        window_width == 0 || window_height == 0) {
+        return out;
+    }
+    const float hud_aspect =
+        static_cast<float>(hud_width) / static_cast<float>(hud_height);
+    const float window_aspect =
+        static_cast<float>(window_width) / static_cast<float>(window_height);
+    if (std::fabs(hud_aspect - window_aspect) > 1e-3f) {
+        if (hud_aspect < window_aspect) {
+            const float scale_x = hud_aspect / window_aspect;
+            out.ndc_left = -scale_x;
+            out.ndc_right = scale_x;
+        } else {
+            const float scale_y = window_aspect / hud_aspect;
+            out.ndc_top = scale_y;
+            out.ndc_bottom = -scale_y;
+        }
+    }
+    return out;
+}
+
 inline float clamp_target_hfov_deg(float fov_deg) {
     if (!std::isfinite(fov_deg) || fov_deg <= 0.0f) {
         return 0.0f;

@@ -146,6 +146,21 @@ void test_clamp_helpers() {
     expect(near(w3vr::spectator::clamp_target_hfov_deg(-10.0f), 0.0f), "negative FOV becomes 0");
     expect(near(w3vr::spectator::clamp_target_hfov_deg(20.0f), 40.0f), "low FOV clamps to 40");
     expect(near(w3vr::spectator::clamp_target_hfov_deg(180.0f), 140.0f), "high FOV clamps to 140");
+    expect(w3vr::spectator::clamp_spectator_hud_mode(-1) == 0, "negative hud mode clamps to 0");
+    expect(w3vr::spectator::clamp_spectator_hud_mode(0) == 0, "hud mode 0 stays Off");
+    expect(w3vr::spectator::clamp_spectator_hud_mode(1) == 1, "hud mode 1 stays Fixed2D");
+    expect(w3vr::spectator::clamp_spectator_hud_mode(2) == 2, "hud mode 2 stays VrHud");
+    expect(w3vr::spectator::clamp_spectator_hud_mode(9) == 2, "hud mode > 2 clamps to 2");
+}
+
+void test_hud_overlay_layout_fits_undistorted() {
+    const auto out = w3vr::spectator::compute_hud_overlay_layout(2140, 1760, 1920, 1080);
+    expect(!out.clear_background, "HUD overlay never clears background");
+    const float expected_scale_x = (2140.0f / 1760.0f) / (1920.0f / 1080.0f);
+    expect(near(out.ndc_left, -expected_scale_x) && near(out.ndc_right, expected_scale_x),
+        "HUD overlay NDC X matches undistorted fit");
+    expect(near(out.ndc_top, 1.0f) && near(out.ndc_bottom, -1.0f),
+        "HUD overlay NDC Y fills monitor height");
 }
 
 }  // namespace
@@ -158,6 +173,7 @@ int main() {
     test_subrect_mapping();
     test_fullscreen_menu_preserves_full_frame_with_pillarbox();
     test_clamp_helpers();
+    test_hud_overlay_layout_fits_undistorted();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "spectator_view_policy_tests: %d failure(s)\n", g_failures);
