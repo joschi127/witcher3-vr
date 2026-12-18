@@ -36,7 +36,7 @@ endforeach()
 foreach(required IN ITEMS
         "OptiscalerReshade,"
         "Count,"
-        "bool hud_controller_locked{};")
+        "bool hud_controller_locked{true};")
     string(FIND "${header}" "${required}" found)
     if(found EQUAL -1)
         message(FATAL_ERROR "Missing V1566 state: ${required}")
@@ -76,7 +76,7 @@ string(FIND "${package}" "Put nvngx_dlssnr.dll" nr_instruction)
 if(nr_instruction EQUAL -1)
     message(FATAL_ERROR "Package must require only NVIDIA NR")
 endif()
-string(FIND "${defaults}" "hud_controller_locked=0" hud_default)
+string(FIND "${defaults}" "hud_controller_locked=1" hud_default)
 if(hud_default EQUAL -1)
-    message(FATAL_ERROR "Controller-locked HUD must default off")
+    message(FATAL_ERROR "Controller-locked HUD must default on")
 endif()

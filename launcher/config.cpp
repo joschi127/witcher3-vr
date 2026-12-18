@@ -1679,7 +1679,7 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
     result.state.hud_convergence_delta = std::clamp(
         ReadInt(*vr, "openxr", "hud_stereo_shift_px", -36) + 16, -64, 64);
     result.state.hud_controller_locked = ReadBool(
-        *vr, "openxr", "hud_controller_locked", false);
+        *vr, "openxr", "hud_controller_locked", true);
     result.state.presentation_scale = std::clamp(
         ReadFloat(*vr, "openxr", "presentation_scale", 1.0f), 0.5f, 1.0f);
     result.state.world_detail_range = std::clamp(
@@ -1707,7 +1707,7 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
     result.state.vertical_pitch_enabled = ReadBool(
         *vr, "openxr", "vertical_pitch_enabled", false);
     result.state.cinema_full_vr = ReadBool(
-        *vr, "openxr", "cinema_full_vr", true);
+        *vr, "openxr", "cinema_full_vr", false);
     result.state.steady_icons = ReadBool(
         *vr, "openxr", "steady_icons", false);
     result.state.recenter_key = ReadString(*vr, "openxr", "recenter_key", "F9");
@@ -2262,7 +2262,8 @@ bool ConfigureGameSettingsForVr(const ConfigPaths& paths,
 }
 
 bool ConfigureRemasteredGameSettingsForVr(
-    const ConfigPaths& paths, std::wstring& error) {
+    const ConfigPaths& paths, std::wstring& error,
+    RemasteredVrPreset preset) {
     auto configured = IniDocument::Load(paths.game_settings, error);
     if (!configured) return false;
     // Verified for VR on Remastered 5.x (docs/guidelines.md, "5.x VR settings
@@ -2303,6 +2304,7 @@ bool ConfigureRemasteredGameSettingsForVr(
         {"Viewport", "AMDAntiLag", "0"},
         {"Viewport", "ReflexMode", "0"},
         {"Viewport", "VSync", "false"},
+        {"Viewport", "FullScreenMode", "1"},
         {"Engine", "LimitFPS", "0"},
         {"Visuals", "HdrEnabled", "false"},
         {"Rendering", "ShouldDetectEditorGraphicsPreset", "false"},
@@ -2314,11 +2316,41 @@ bool ConfigureRemasteredGameSettingsForVr(
         {"PostProcess", "AllowLensEffects", "false"},
         {"PostProcess", "AllowVignette", "false"},
         {"PostProcess", "AllowChromaticAberration", "false"},
+        {"PostProcess", "AllowBloom", "false"},
+        {"PostProcess", "SharpenStrength", "1"},
         {"Rendering", "SSREnabled", "false"},
         {"Rendering", "HairWorksLevel", "0"},
+        // VR-readable subtitles and dialog choices.
+        {"Hud", "SubtitleScale", "10"},
+        {"Hud", "DialogChoiceScale", "10"},
+        {"Hud", "OnelinerScale", "10"},
+        // High textures (5.02 resets texture quality to Low on many systems).
+        {"Rendering", "MaxTextureSize", "2048"},
+        {"Rendering", "MaxTextureArraySize", "2048"},
+        {"Rendering", "TextureMemoryBudget", "800"},
+        {"Rendering", "MaxTextureAnizotropy", "8"},
+        {"Rendering", "TextureMipBias", "-0.4"},
     };
     for (const auto& setting : kSettings) {
         configured->Set(setting.section, setting.key, setting.value);
+    }
+
+    if (preset == RemasteredVrPreset::High) {
+        static constexpr Setting kHighSettings[] = {
+            {"PostProcess", "SSAOEnabled", "3"},
+            {"PostProcess", "GTAOQuality", "2"},
+            {"Rendering", "CascadeShadowmapSize", "2048"},
+            {"Rendering", "CascadeShadowQuality", "1"},
+            {"Rendering", "GrassDensity", "2400"},
+            {"Rendering", "MeshRenderingDistanceScale", "1.5"},
+            {"Rendering", "MeshLODDistanceScale", "1.2"},
+            {"Rendering/SpeedTree", "FoliageDistanceScale", "1.5"},
+            {"Rendering/SpeedTree", "GrassDistanceScale", "2"},
+            {"Rendering/Shadows", "ScreenShadows", "true"},
+        };
+        for (const auto& setting : kHighSettings) {
+            configured->Set(setting.section, setting.key, setting.value);
+        }
     }
 
     const auto backup = OriginalSettingsBackupPath(paths);

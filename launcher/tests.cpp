@@ -786,8 +786,8 @@ void TestReleaseDefaults() {
             defaults.full_vr_hud_scale,
             defaults.full_vr_hud_convergence_offset) == -36,
         "Full VR cutscene HUD must default to size 1.0 at gameplay depth");
-    Require(defaults.cinema_full_vr,
-        "automatic Full VR cutscenes must default to enabled");
+    Require(!defaults.cinema_full_vr,
+        "3D Cinema panel cutscenes must default to enabled (cinema_full_vr=0)");
     Require(defaults.cinema_aspect == w3vr::CinemaAspect::FiveFour,
         "Cinema aspect must default to 5:4");
     Require(!defaults.steady_icons,
@@ -810,8 +810,8 @@ void TestReleaseDefaults() {
         "camera follow must default to the vehicle-only policy");
     Require(!defaults.hide_static_hud_outside_combat,
         "static-HUD hiding must remain opt-in");
-    Require(!defaults.hud_controller_locked,
-        "controller-locked HUD must remain experimental opt-in");
+    Require(defaults.hud_controller_locked,
+        "controller-locked HUD must default to enabled");
     Require(defaults.fast_movement_transitions,
         "faster movement transitions must default to enabled");
     Require(!defaults.fullscreen_projection,
@@ -1299,12 +1299,12 @@ void TestDlssLabelsAndLegacyAuto(const w3vr::ConfigPaths& paths) {
     game->Set("Gameplay", "AutoCameraCenter", "false");
     Write(paths.game_settings, game->Serialize());
     const auto missing_flags = w3vr::LoadConfiguration(paths);
-    Require(missing_flags.state.cinema_full_vr,
-        "missing automatic-cutscene flag must default to enabled");
+    Require(!missing_flags.state.cinema_full_vr,
+        "missing automatic-cutscene flag must default to 3D Cinema panel");
     Require(!missing_flags.state.steady_icons,
         "missing steady-icons flag must default to disabled");
-    Require(!missing_flags.state.hud_controller_locked,
-        "missing controller-locked HUD flag must default to disabled");
+    Require(missing_flags.state.hud_controller_locked,
+        "missing controller-locked HUD flag must default to enabled");
     Require(!missing_flags.state.vertical_pitch_enabled,
         "missing vertical-pitch flag must default to disabled");
     Require(!missing_flags.state.first_person_combat_exit,
@@ -1945,16 +1945,33 @@ void TestRemasteredVrSettingsAndRestore(const w3vr::ConfigPaths& paths) {
     Require(configured.has_value(), "Remastered settings could not be read");
     Require(configured->Get("PostProcess", "AAMode") == "1" &&
         configured->Get("PostProcess", "AllowShafts") == "false" &&
+        configured->Get("PostProcess", "AllowBloom") == "false" &&
+        configured->Get("PostProcess", "SharpenStrength") == "1" &&
+        configured->Get("Viewport", "FullScreenMode") == "1" &&
+        configured->Get("Hud", "SubtitleScale") == "10" &&
+        configured->Get("Hud", "DialogChoiceScale") == "10" &&
+        configured->Get("Hud", "OnelinerScale") == "10" &&
+        configured->Get("Rendering", "MaxTextureSize") == "2048" &&
         configured->Get("Rendering/RT", "EnableRT") == "false" &&
         configured->Get("Rendering/RT/PathTracer", "PTEnable") == "false" &&
         configured->Get("Visuals", "HdrEnabled") == "false" &&
         configured->Get("Gameplay", "EnableAlternateExplorationCamera") == "1" &&
         configured->Get("Gameplay", "EnableAlternateCombatCamera") == "1",
-        "Remastered VR settings were not applied");
+        "Remastered Default VR settings were not applied");
     Require(configured->Get("PostProcess", "GTAOQuality") == "3" &&
         configured->Get("Galaxy", "tokenRefA") == "user-secret" &&
         configured->Get("Input", "InvertCameraY") == "true",
-        "Remastered configure must keep all other settings");
+        "Remastered Default configure must keep all other settings");
+    Require(w3vr::ConfigureRemasteredGameSettingsForVr(
+            paths, error, w3vr::RemasteredVrPreset::High),
+        "Remastered High VR settings failed");
+    auto configured_high = w3vr::IniDocument::Load(paths.game_settings, error);
+    Require(configured_high.has_value() &&
+        configured_high->Get("PostProcess", "GTAOQuality") == "2" &&
+        configured_high->Get("Rendering", "CascadeShadowmapSize") == "2048" &&
+        configured_high->Get("Rendering", "GrassDensity") == "2400" &&
+        configured_high->Get("Rendering/SpeedTree", "FoliageDistanceScale") == "1.5",
+        "Remastered High VR preset settings were not applied");
     Require(w3vr::RestoreOriginalGameSettings(paths, error) &&
         Read(paths.game_settings) == original,
         "Remastered restore did not reproduce the original file");

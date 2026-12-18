@@ -110,7 +110,7 @@ struct LauncherState {
     bool ofxr_logging{};
     bool optiscaler_logging{};
     int hud_convergence_delta{-20};
-    bool hud_controller_locked{};
+    bool hud_controller_locked{true};
     float presentation_scale{1.0f};
     float world_detail_range{1.0f};
     float menu_scale{0.85f};
@@ -122,7 +122,7 @@ struct LauncherState {
     int full_vr_hud_convergence_offset{};
     float near_view{0.75f};
     bool vertical_pitch_enabled{};
-    bool cinema_full_vr{true};
+    bool cinema_full_vr{false};
     bool steady_icons{};
     // [openxr] recenter_key as written in the INI ("F9", "Space",
     // "NumpadDivide", or any other value the DLL accepts, which is kept).
@@ -262,11 +262,17 @@ std::filesystem::path OriginalSettingsBackupPath(const ConfigPaths& paths);
 bool HasOriginalSettingsBackup(const ConfigPaths& paths);
 bool ConfigureGameSettingsForVr(const ConfigPaths& paths,
     const std::string& template_contents, std::wstring& error);
+enum class RemasteredVrPreset {
+    Default,
+    High,
+};
+
 // Remastered 5.x counterpart of ConfigureGameSettingsForVr: sets the VR
 // settings that matter on 5.x in the existing dx12user.settings and keeps
 // everything else (the 4.04 template must never be applied to 5.x).
 bool ConfigureRemasteredGameSettingsForVr(
-    const ConfigPaths& paths, std::wstring& error);
+    const ConfigPaths& paths, std::wstring& error,
+    RemasteredVrPreset preset = RemasteredVrPreset::Default);
 bool RestoreOriginalGameSettings(const ConfigPaths& paths, std::wstring& error);
 
 } // namespace w3vr

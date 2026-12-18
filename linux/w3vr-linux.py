@@ -119,6 +119,7 @@ REMASTER_VR_SETTINGS = (
     ('Viewport', 'AMDAntiLag', '0'),
     ('Viewport', 'ReflexMode', '0'),
     ('Viewport', 'VSync', 'false'),
+    ('Viewport', 'FullScreenMode', '1'),
     ('Engine', 'LimitFPS', '0'),
     ('Visuals', 'HdrEnabled', 'false'),
     ('Rendering', 'ShouldDetectEditorGraphicsPreset', 'false'),
@@ -128,8 +129,18 @@ REMASTER_VR_SETTINGS = (
     ('PostProcess', 'AllowLensEffects', 'false'),
     ('PostProcess', 'AllowVignette', 'false'),
     ('PostProcess', 'AllowChromaticAberration', 'false'),
+    ('PostProcess', 'AllowBloom', 'false'),
+    ('PostProcess', 'SharpenStrength', '1'),
     ('Rendering', 'SSREnabled', 'false'),
     ('Rendering', 'HairWorksLevel', '0'),
+    ('Hud', 'SubtitleScale', '10'),
+    ('Hud', 'DialogChoiceScale', '10'),
+    ('Hud', 'OnelinerScale', '10'),
+    ('Rendering', 'MaxTextureSize', '2048'),
+    ('Rendering', 'MaxTextureArraySize', '2048'),
+    ('Rendering', 'TextureMemoryBudget', '800'),
+    ('Rendering', 'MaxTextureAnizotropy', '8'),
+    ('Rendering', 'TextureMipBias', '-0.4'),
 )
 DLSS_QUALITY_NAMES = {0: 'DLAA', 1: 'Quality', 2: 'Balanced', 3: 'Performance', 4: 'Ultra Performance'}
 # Remastered 5.01: the game runs DLSS itself (Streamline 2; the mod gives each eye its own DLSS history) and has
