@@ -105,6 +105,10 @@ enum ControlId {
     IdRestoreDefaults,
     IdSave,
     IdSaveLaunch,
+    IdLoadingIcon,
+    IdLoadingTitle,
+    IdLoadingProgress,
+    IdLoadingQuip,
 };
 
 struct ControlLayout {
@@ -117,6 +121,10 @@ struct App {
     HWND tooltip{};
     HFONT font{};
     HFONT small_font{};
+    HFONT title_font{};
+    HICON loading_icon{};
+    bool launching{};
+    std::vector<HWND> loading_controls;
     w3vr::ConfigPaths paths;
     LauncherState loaded;
     // Advanced INI-only option. Keep the loaded value across launcher saves
@@ -823,30 +831,90 @@ HWND FindGameWindow(DWORD process_id) {
     return search.window;
 }
 
+void SetActionButtonsEnabled(bool enabled) {
+    const BOOL flag = enabled ? TRUE : FALSE;
+    EnableWindow(Item(IdSave), flag);
+    EnableWindow(Item(IdSaveLaunch), flag);
+    EnableWindow(Item(IdConfigureVr), flag);
+    EnableWindow(Item(IdRestoreDefaults), flag);
+    EnableWindow(Item(IdRestoreOriginal),
+        enabled && w3vr::HasOriginalSettingsBackup(g_app.paths) ? TRUE : FALSE);
+}
+
+bool IsLoadingControl(HWND hwnd) {
+    return std::find(g_app.loading_controls.begin(),
+        g_app.loading_controls.end(), hwnd) != g_app.loading_controls.end();
+}
+
+void ShowLoadingView() {
+    static constexpr std::array<const wchar_t*, 8> kWaitingQuips{
+        L"Medallion's humming... OpenXR session nearby.",
+        L"Wind's howling... calibrating stereo lenses.",
+        L"Toss a frame to your Witcher...",
+        L"Preparing Roach for stereo vision...",
+        L"Brewing Swallow potion and warming up the shaders...",
+        L"Place of Power - gotta be. Aligning eye cameras...",
+        L"How do you like that silver? Starting REDengine...",
+        L"Checking the notice board while the headset wakes up...",
+    };
+    g_app.launching = true;
+    SetActionButtonsEnabled(false);
+    const size_t idx = static_cast<size_t>(
+        (GetTickCount64() ^ static_cast<ULONGLONG>(GetCurrentProcessId())) %
+        kWaitingQuips.size());
+    SetWindowTextW(Item(IdLoadingQuip), kWaitingQuips[idx]);
+    for (const auto& control : g_app.controls) {
+        ShowWindow(control.window,
+            IsLoadingControl(control.window) ? SW_SHOW : SW_HIDE);
+    }
+    SendMessageW(Item(IdLoadingProgress), PBM_SETMARQUEE, TRUE, 30);
+    RedrawWindow(g_app.window, nullptr, nullptr,
+        RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void HideLoadingView() {
+    g_app.launching = false;
+    SendMessageW(Item(IdLoadingProgress), PBM_SETMARQUEE, FALSE, 0);
+    for (const auto& control : g_app.controls) {
+        ShowWindow(control.window,
+            IsLoadingControl(control.window) ? SW_HIDE : SW_SHOW);
+    }
+    SetActionButtonsEnabled(true);
+    RedrawWindow(g_app.window, nullptr, nullptr,
+        RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
 void FocusLaunchedGame(HANDLE process, DWORD process_id) {
     // The launcher owns foreground activation at this point, so explicitly
     // grant the child permission before its window exists. Steam/VR overlays
     // can otherwise leave the new Witcher window behind another application.
     AllowSetForegroundWindow(process_id);
-    WaitForInputIdle(process, 15000);
 
     constexpr ULONGLONG kWindowWaitMilliseconds = 45000;
     const ULONGLONG deadline = GetTickCount64() + kWindowWaitMilliseconds;
     while (GetTickCount64() < deadline &&
         WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
         HWND window = FindGameWindow(process_id);
-        if (window == nullptr) {
-            Sleep(100);
-            continue;
+        if (window != nullptr) {
+            if (IsIconic(window)) {
+                ShowWindowAsync(window, SW_RESTORE);
+            }
+            BringWindowToTop(window);
+            SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            SetForegroundWindow(window);
+            return;
         }
-        if (IsIconic(window)) {
-            ShowWindowAsync(window, SW_RESTORE);
+        MsgWaitForMultipleObjects(1, &process, FALSE, 50, QS_ALLINPUT);
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                return;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-        BringWindowToTop(window);
-        SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        SetForegroundWindow(window);
-        return;
     }
 }
 
@@ -1304,7 +1372,10 @@ void Save(bool launch) {
             std::to_wstring(state.height) + L".")
         : L"Settings saved. Backups use the .w3vr.bak suffix.");
     if (launch) {
+        if (g_app.launching) return;
+        ShowLoadingView();
         if (!LaunchGame(state.frame_generation_backend, error)) {
+            HideLoadingView();
             MessageBoxW(g_app.window, error.c_str(), L"Launch failed",
                 MB_OK | MB_ICONERROR);
             return;
@@ -1893,6 +1964,42 @@ void CreateInterface(HWND window) {
         WS_TABSTOP, 20, 788, 1140, 22, IdKofi);
     ApplySmallFont(kofi);
 
+    // Hidden loading view shown while Save & Launch starts witcher3.exe.
+    NONCLIENTMETRICSW title_metrics{sizeof(title_metrics)};
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(title_metrics),
+            &title_metrics, 0)) {
+        title_metrics.lfMessageFont.lfHeight =
+            MulDiv(title_metrics.lfMessageFont.lfHeight, 18, 10);
+        title_metrics.lfMessageFont.lfWeight = FW_SEMIBOLD;
+        g_app.title_font = CreateFontIndirectW(&title_metrics.lfMessageFont);
+    }
+    g_app.loading_icon = static_cast<HICON>(LoadImageW(
+        GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LAUNCHER),
+        IMAGE_ICON, 128, 128, LR_DEFAULTCOLOR));
+    HWND loading_icon = AddControl(L"STATIC", L"",
+        SS_ICON | SS_CENTERIMAGE, (kClientWidth - 128) / 2, 230, 128, 128,
+        IdLoadingIcon);
+    if (g_app.loading_icon != nullptr) {
+        SendMessageW(loading_icon, STM_SETICON,
+            reinterpret_cast<WPARAM>(g_app.loading_icon), 0);
+    }
+    HWND loading_title = AddLabel(L"Launching The Witcher 3 VR...",
+        140, 384, kClientWidth - 280, 36, IdLoadingTitle, SS_CENTER);
+    if (g_app.title_font != nullptr) {
+        SendMessageW(loading_title, WM_SETFONT,
+            reinterpret_cast<WPARAM>(g_app.title_font), TRUE);
+    }
+    HWND loading_progress = AddControl(PROGRESS_CLASSW, L"",
+        PBS_MARQUEE, (kClientWidth - 420) / 2, 434, 420, 20,
+        IdLoadingProgress);
+    HWND loading_quip = AddLabel(L"",
+        140, 474, kClientWidth - 280, 28, IdLoadingQuip, SS_CENTER);
+    g_app.loading_controls = {
+        loading_icon, loading_title, loading_progress, loading_quip};
+    for (HWND ctrl : g_app.loading_controls) {
+        ShowWindow(ctrl, SW_HIDE);
+    }
+
     PopulateControls();
     LayoutInterface();
 }
@@ -1971,6 +2078,8 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         }
         if (g_app.font) DeleteObject(g_app.font);
         if (g_app.small_font) DeleteObject(g_app.small_font);
+        if (g_app.title_font) DeleteObject(g_app.title_font);
+        if (g_app.loading_icon) DestroyIcon(g_app.loading_icon);
         PostQuitMessage(0);
         return 0;
     default:
@@ -1983,7 +2092,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX controls{sizeof(controls),
-        ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_LINK_CLASS};
+        ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_LINK_CLASS};
     InitCommonControlsEx(&controls);
     g_app.paths = w3vr::DiscoverPaths();
     g_app.edition = w3vr::DetectGameEdition(g_app.paths.game_executable);
