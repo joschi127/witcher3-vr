@@ -1712,6 +1712,19 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
         *vr, "openxr", "steady_icons", false);
     result.state.recenter_key = ReadString(*vr, "openxr", "recenter_key", "F9");
     if (result.state.recenter_key.empty()) result.state.recenter_key = "F9";
+    result.state.spectator_enabled = ReadBool(
+        *vr, "openxr", "spectator_enabled", true);
+    result.state.spectator_eye = std::clamp(
+        ReadInt(*vr, "openxr", "spectator_eye", 1), 0, 1);
+    const float raw_spectator_fov = ReadFloat(
+        *vr, "openxr", "spectator_fov", 90.0f);
+    result.state.spectator_fov = raw_spectator_fov <= 0.0f
+        ? 0.0f
+        : std::clamp(raw_spectator_fov, 40.0f, 140.0f);
+    result.state.spectator_fullscreen = ReadBool(
+        *vr, "openxr", "spectator_fullscreen", true);
+    result.state.spectator_hud = std::clamp(
+        ReadInt(*vr, "openxr", "spectator_hud", 1), 0, 2);
     result.state.first_person_gamepad_head_follow =
         ReadBool(*vr, "engine", "first_person_snap_turn", false) &&
         ReadBool(*vr, "engine", "first_person_hmd_body_follow", false);
@@ -1842,6 +1855,18 @@ bool BuildUpdatedDocuments(const ConfigPaths& paths, const LauncherState& state,
     vr_ini.Set("openxr", "steady_icons", state.steady_icons ? "1" : "0");
     vr_ini.Set("openxr", "recenter_key",
         state.recenter_key.empty() ? std::string{"F9"} : state.recenter_key);
+    vr_ini.Set("openxr", "spectator_enabled",
+        state.spectator_enabled ? "1" : "0");
+    vr_ini.Set("openxr", "spectator_eye",
+        std::to_string(std::clamp(state.spectator_eye, 0, 1)));
+    const float clamped_spectator_fov = state.spectator_fov <= 0.0f
+        ? 0.0f
+        : std::clamp(state.spectator_fov, 40.0f, 140.0f);
+    vr_ini.Set("openxr", "spectator_fov", FloatString(clamped_spectator_fov));
+    vr_ini.Set("openxr", "spectator_fullscreen",
+        state.spectator_fullscreen ? "1" : "0");
+    vr_ini.Set("openxr", "spectator_hud",
+        std::to_string(std::clamp(state.spectator_hud, 0, 2)));
     vr_ini.Set("engine", "close_camera_offset", FloatString(state.near_view));
     vr_ini.Set("engine", "dual_render_probe", mode.dual_render ? "1" : "0");
     vr_ini.Set("engine", "dual_render_start", mode.dual_render ? "1" : "0");

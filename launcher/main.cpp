@@ -35,7 +35,7 @@ using w3vr::IntegrationMode;
 
 constexpr wchar_t kWindowClass[] = L"Witcher3VRLauncherWindow";
 constexpr int kClientWidth = 1180;
-constexpr int kClientHeight = 746;
+constexpr int kClientHeight = 822;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
     WS_MINIMIZEBOX;
 
@@ -93,6 +93,11 @@ enum ControlId {
     IdRouteLogging,
     IdPerformanceLogging,
     IdRenderDoc,
+    IdSpectatorEnabled,
+    IdSpectatorFullscreen,
+    IdSpectatorEye,
+    IdSpectatorHud,
+    IdSpectatorFov,
     IdKofi,
     IdStatus,
     IdConfigureVr,
@@ -120,6 +125,7 @@ struct App {
     // A recenter_key from the INI that is not one of the offered keys; kept
     // as an extra choice so a save does not replace it silently.
     std::string custom_recenter_key;
+    float custom_spectator_fov{-1.0f};
     // Detected from witcher3.exe; PDAFWPlugin.dll is optional (not shipped).
     w3vr::GameEdition edition{w3vr::GameEdition::Unknown};
     bool afw_plugin_present{};
@@ -138,6 +144,21 @@ bool Remastered() {
 constexpr std::array<const char*, 3> kRecenterKeys{"F9", "Space", "NumpadDivide"};
 constexpr std::array<const wchar_t*, 3> kRecenterKeyLabels{L"F9", L"Space", L"Numpad /"};
 
+constexpr std::array<float, 8> kSpectatorFovValues{
+    0.0f, 75.0f, 80.0f, 85.0f, 90.0f, 95.0f, 100.0f, 110.0f};
+constexpr std::array<const wchar_t*, 8> kSpectatorFovLabels{
+    L"Max (Cover)", L"75 deg", L"80 deg", L"85 deg",
+    L"90 deg", L"95 deg", L"100 deg", L"110 deg"};
+
+int SpectatorFovIndex(float fov) {
+    for (size_t i = 0; i < kSpectatorFovValues.size(); ++i) {
+        if (std::fabs(fov - kSpectatorFovValues[i]) < 0.25f) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 int RecenterKeyIndex(const std::string& value) {
     std::string lower = value;
     for (char& c : lower) {
@@ -155,6 +176,16 @@ int RecenterKeyIndex(const std::string& value) {
 
 HWND Item(int id) {
     return GetDlgItem(g_app.window, id);
+}
+
+void UpdateSpectatorControls() {
+    const BOOL enabled = SendMessageW(
+        Item(IdSpectatorEnabled), BM_GETCHECK, 0, 0) == BST_CHECKED
+        ? TRUE : FALSE;
+    EnableWindow(Item(IdSpectatorFullscreen), enabled);
+    EnableWindow(Item(IdSpectatorEye), enabled);
+    EnableWindow(Item(IdSpectatorHud), enabled);
+    EnableWindow(Item(IdSpectatorFov), enabled);
 }
 
 void ApplyFont(HWND control) {
@@ -656,6 +687,20 @@ bool CaptureState(LauncherState& state, std::wstring& error,
         Item(IdPerformanceLogging), BM_GETCHECK, 0, 0) == BST_CHECKED;
     state.renderdoc_enabled = SendMessageW(
         Item(IdRenderDoc), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_enabled = SendMessageW(
+        Item(IdSpectatorEnabled), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_fullscreen = SendMessageW(
+        Item(IdSpectatorFullscreen), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_eye = std::clamp(static_cast<int>(SendMessageW(
+        Item(IdSpectatorEye), CB_GETCURSEL, 0, 0)), 0, 1);
+    state.spectator_hud = std::clamp(static_cast<int>(SendMessageW(
+        Item(IdSpectatorHud), CB_GETCURSEL, 0, 0)), 0, 2);
+    const int fov_index = static_cast<int>(SendMessageW(
+        Item(IdSpectatorFov), CB_GETCURSEL, 0, 0));
+    state.spectator_fov =
+        fov_index >= 0 && fov_index < static_cast<int>(kSpectatorFovValues.size())
+        ? kSpectatorFovValues[static_cast<size_t>(fov_index)]
+        : (g_app.custom_spectator_fov >= 0.0f ? g_app.custom_spectator_fov : 90.0f);
     return true;
 }
 
@@ -1144,6 +1189,17 @@ void RestoreLauncherDefaults() {
         defaults.performance_logging ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdRenderDoc), BM_SETCHECK,
         defaults.renderdoc_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEnabled), BM_SETCHECK,
+        defaults.spectator_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorFullscreen), BM_SETCHECK,
+        defaults.spectator_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEye), CB_SETCURSEL,
+        std::clamp(defaults.spectator_eye, 0, 1), 0);
+    SendMessageW(Item(IdSpectatorHud), CB_SETCURSEL,
+        std::clamp(defaults.spectator_hud, 0, 2), 0);
+    SendMessageW(Item(IdSpectatorFov), CB_SETCURSEL,
+        std::max(0, SpectatorFovIndex(defaults.spectator_fov)), 0);
+    UpdateSpectatorControls();
     UpdateModeControls();
     UpdateOfxrControls();
     UpdateFirstPersonControls();
@@ -1279,6 +1335,20 @@ void PopulateControls() {
     ComboAdd(remaster_aa, L"FXAA (5.x)");
     ComboAdd(remaster_aa, L"FSR per eye (5.x)");
     ComboAdd(remaster_aa, L"DLSS per eye (5.x)");
+
+    HWND spectator_eye = Item(IdSpectatorEye);
+    ComboAdd(spectator_eye, L"Left");
+    ComboAdd(spectator_eye, L"Right");
+
+    HWND spectator_hud = Item(IdSpectatorHud);
+    ComboAdd(spectator_hud, L"Off (Clean)");
+    ComboAdd(spectator_hud, L"Fixed 2D HUD");
+    ComboAdd(spectator_hud, L"VR HUD");
+
+    HWND spectator_fov = Item(IdSpectatorFov);
+    for (const wchar_t* label : kSpectatorFovLabels) {
+        ComboAdd(spectator_fov, label);
+    }
 
     HWND quality = Item(IdDlssQuality);
     ComboAdd(quality, L"DLAA");
@@ -1434,6 +1504,25 @@ void PopulateControls() {
         loaded.state.performance_logging ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdRenderDoc), BM_SETCHECK,
         loaded.state.renderdoc_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEnabled), BM_SETCHECK,
+        loaded.state.spectator_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorFullscreen), BM_SETCHECK,
+        loaded.state.spectator_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEye), CB_SETCURSEL,
+        std::clamp(loaded.state.spectator_eye, 0, 1), 0);
+    SendMessageW(Item(IdSpectatorHud), CB_SETCURSEL,
+        std::clamp(loaded.state.spectator_hud, 0, 2), 0);
+    int fov_index = SpectatorFovIndex(loaded.state.spectator_fov);
+    if (fov_index < 0) {
+        g_app.custom_spectator_fov = loaded.state.spectator_fov;
+        const std::wstring label =
+            std::to_wstring(static_cast<int>(std::lround(loaded.state.spectator_fov))) +
+            L" deg (INI)";
+        ComboAdd(spectator_fov, label.c_str());
+        fov_index = static_cast<int>(kSpectatorFovValues.size());
+    }
+    SendMessageW(spectator_fov, CB_SETCURSEL, fov_index, 0);
+    UpdateSpectatorControls();
     UpdateModeControls();
     UpdateOfxrControls();
     UpdateFirstPersonControls();
@@ -1759,27 +1848,49 @@ void CreateInterface(HWND window) {
         L"Ctrl+F6  AFW visual debug", 925, 600, 217, 20),
         L"Toggle the PureDark AFW visual diagnostic without consuming an unmodified F6 press.");
 
-    AddTooltip(AddLabel(L"", 20, 636, 1140, 22, IdStatus, SS_LEFT),
+    AddTooltip(AddControl(L"BUTTON", L"Desktop Spectator View", BS_GROUPBOX,
+        20, 632, 1140, 68),
+        L"Undistorted single-eye desktop monitor mirror while VR is active (negligible GPU cost).");
+    AddTooltip(AddControl(L"BUTTON", L"Enable Spectator View",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 38, 660, 180, 24, IdSpectatorEnabled),
+        L"Shows one stable, undistorted eye on the desktop monitor instead of alternating stretched VR eyes.");
+    AddTooltip(AddControl(L"BUTTON", L"Fullscreen",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 232, 660, 100, 24, IdSpectatorFullscreen),
+        L"Expands the game window to borderless fullscreen on its current monitor when VR starts.");
+    AddTooltips(
+        L"Eye mirrored to the desktop monitor (Right is recommended for aiming/camera framing).",
+        {AddLabel(L"Eye", 352, 662, 34, 22),
+         AddCombo(390, 656, 95, IdSpectatorEye)});
+    AddTooltips(
+        L"Off (Clean): HUD-free desktop view. Fixed 2D HUD: unrotated, unclipped HUD and subtitles on the monitor (default). VR HUD: mirrors the headset HUD as-is.",
+        {AddLabel(L"HUD", 510, 662, 38, 22),
+         AddCombo(552, 656, 155, IdSpectatorHud)});
+    AddTooltips(
+        L"Target horizontal FOV on the desktop monitor (90 deg matches flat-screen play; Max uses the widest undistorted cover crop).",
+        {AddLabel(L"Desktop FOV", 734, 662, 92, 22),
+         AddCombo(830, 656, 130, IdSpectatorFov)});
+
+    AddTooltip(AddLabel(L"", 20, 712, 1140, 22, IdStatus, SS_LEFT),
         L"Shows validation results, saved changes, and launch status.");
     AddTooltip(AddControl(L"BUTTON", L"Configure Settings for VR",
-        BS_PUSHBUTTON | WS_TABSTOP, 20, 664, 220, 36, IdConfigureVr),
+        BS_PUSHBUTTON | WS_TABSTOP, 20, 740, 220, 36, IdConfigureVr),
         L"Installs the complete recommended VR graphics baseline, then reapplies the selected render mode and resolution.");
     AddTooltip(AddControl(L"BUTTON", L"Restore Original Settings",
-        BS_PUSHBUTTON | WS_TABSTOP, 252, 664, 220, 36, IdRestoreOriginal),
+        BS_PUSHBUTTON | WS_TABSTOP, 252, 740, 220, 36, IdRestoreOriginal),
         L"Restores the original dx12user.settings backup created by Configure Settings for VR.");
     AddTooltip(AddControl(L"BUTTON", L"Restore Defaults",
-        BS_PUSHBUTTON | WS_TABSTOP, 484, 664, 216, 36, IdRestoreDefaults),
+        BS_PUSHBUTTON | WS_TABSTOP, 484, 740, 216, 36, IdRestoreDefaults),
         L"Loads Witcher 3 VR launcher defaults into the controls. Press Save to apply them.");
     AddTooltip(AddControl(L"BUTTON", L"Save Only",
-        BS_PUSHBUTTON | WS_TABSTOP, 862, 664, 130, 36, IdSave),
+        BS_PUSHBUTTON | WS_TABSTOP, 862, 740, 130, 36, IdSave),
         L"Writes the selected launcher, renderer, and game settings without starting the game.");
     AddTooltip(AddControl(L"BUTTON", L"Save && Launch",
-        BS_DEFPUSHBUTTON | WS_TABSTOP, 1002, 664, 158, 36, IdSaveLaunch),
+        BS_DEFPUSHBUTTON | WS_TABSTOP, 1002, 740, 158, 36, IdSaveLaunch),
         L"Writes all settings, enforces render-mode compatibility, and starts The Witcher 3. If selected, OFXR Bridge is enabled only for this child process.");
 
     HWND kofi = AddControl(WC_LINK,
         L"If you're enjoying the mod, consider <a href=\"https://ko-fi.com/tig3rmast3r\">supporting it on Ko-fi</a>.",
-        WS_TABSTOP, 20, 712, 1140, 22, IdKofi);
+        WS_TABSTOP, 20, 788, 1140, 22, IdKofi);
     ApplySmallFont(kofi);
 
     PopulateControls();
@@ -1823,6 +1934,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         }
         if (id == IdResolutionAuto && notification == BN_CLICKED) {
             UpdateResolutionControls();
+        }
+        if (id == IdSpectatorEnabled && notification == BN_CLICKED) {
+            UpdateSpectatorControls();
         }
         if (id == IdSave && notification == BN_CLICKED) Save(false);
         if (id == IdSaveLaunch && notification == BN_CLICKED) Save(true);
