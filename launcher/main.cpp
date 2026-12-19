@@ -991,24 +991,50 @@ void ConfigureRemasteredSettingsForVr() {
             MB_OK | MB_ICONWARNING);
         return;
     }
-    const int choice = MessageBoxW(
-        g_app.window,
-        L"Choose a Remastered 5.x VR graphics preset:\n\n"
-        L"Yes  =  Default VR baseline (recommended for most GPUs: High textures, "
-        L"Bloom/RT/HDR off, Sharpen Low, VR subtitle scales, Borderless Fullscreen; "
-        L"keeps your current shadow and foliage levels).\n\n"
-        L"No   =  High VR preset (also sets shadows, foliage, LOD, and GTAO "
-        L"to validated High VR values for stronger GPUs).\n\n"
-        L"Cancel = Do not change dx12user.settings.",
-        L"Configure Settings for VR (5.x)",
-        MB_YESNOCANCEL | MB_ICONQUESTION);
-    if (choice == IDCANCEL) {
+    // Three presets as command links; each writes complete game quality
+    // levels, so nothing of the previous graphics settings carries over.
+    enum : int { kPresetMedium = 101, kPresetHigh, kPresetUltra };
+    const TASKDIALOG_BUTTON buttons[] = {
+        {kPresetHigh, L"VR High (recommended)\n"
+            L"Tested VR baseline: High textures, shadows, detail, water, "
+            L"foliage and NPC count; Medium grass density; High GTAO."},
+        {kPresetMedium, L"VR Medium\n"
+            L"Every quality option on Medium, for GPUs that do not reach the "
+            L"headset's frame rate with VR High."},
+        {kPresetUltra, L"VR Ultra (experimental)\n"
+            L"Every quality option on the game's Ultra level. Not tested in the "
+            L"headset yet; needs a very fast GPU."},
+    };
+    TASKDIALOGCONFIG dialog{sizeof(dialog)};
+    dialog.hwndParent = g_app.window;
+    dialog.hInstance = GetModuleHandleW(nullptr);
+    dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION |
+        TDF_SIZE_TO_CONTENT;
+    dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    dialog.pszWindowTitle = L"Configure Settings for VR (5.x)";
+    dialog.pszMainIcon = TD_INFORMATION_ICON;
+    dialog.pszMainInstruction = L"Choose a VR graphics preset";
+    dialog.pszContent =
+        L"Every preset sets the complete graphics quality levels, so the game "
+        L"menu shows them as normal levels. It also applies the VR settings: "
+        L"ray tracing, frame generation, HDR, bloom, motion blur, depth of "
+        L"field and screen-space reflections off, borderless fullscreen, "
+        L"larger subtitles. Restore Original Settings undoes everything.";
+    dialog.pButtons = buttons;
+    dialog.cButtons = static_cast<UINT>(std::size(buttons));
+    dialog.nDefaultButton = kPresetHigh;
+    int choice{};
+    if (FAILED(TaskDialogIndirect(&dialog, &choice, nullptr, nullptr)) ||
+        (choice != kPresetMedium && choice != kPresetHigh &&
+         choice != kPresetUltra)) {
         SetStatus(L"Settings unchanged.");
         return;
     }
-    const w3vr::RemasteredVrPreset preset = choice == IDNO
-        ? w3vr::RemasteredVrPreset::High
-        : w3vr::RemasteredVrPreset::Default;
+    const w3vr::RemasteredVrPreset preset = choice == kPresetMedium
+        ? w3vr::RemasteredVrPreset::Medium
+        : choice == kPresetUltra
+        ? w3vr::RemasteredVrPreset::Ultra
+        : w3vr::RemasteredVrPreset::High;
     if (!w3vr::ConfigureRemasteredGameSettingsForVr(g_app.paths, error, preset) ||
         !w3vr::SaveConfiguration(g_app.paths, state, error)) {
         MessageBoxW(g_app.window, error.c_str(), L"Configuration failed",
@@ -1017,8 +1043,10 @@ void ConfigureRemasteredSettingsForVr() {
     }
     g_app.loaded = state;
     EnableWindow(Item(IdRestoreOriginal), TRUE);
-    const std::wstring preset_label = preset == w3vr::RemasteredVrPreset::High
-        ? L"High" : L"Default";
+    const std::wstring preset_label =
+        preset == w3vr::RemasteredVrPreset::Medium ? L"VR Medium"
+        : preset == w3vr::RemasteredVrPreset::Ultra ? L"VR Ultra"
+        : L"VR High";
     SetStatus(auto_unavailable
         ? (L"Remastered VR settings (" + preset_label +
            L") applied. Headset not reachable: the AUTO resolution is read on "
