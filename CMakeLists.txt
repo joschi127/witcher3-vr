@@ -126,6 +126,14 @@ if(BUILD_TESTING)
     add_test(NAME renderer_spectator_view_policy
         COMMAND w3vr_spectator_view_policy_tests)
 
+    add_executable(w3vr_cinema_transition_policy_tests
+        tests/cinema_transition_policy_tests.cpp
+    )
+    target_include_directories(w3vr_cinema_transition_policy_tests
+        PRIVATE src)
+    add_test(NAME renderer_cinema_transition_policy
+        COMMAND w3vr_cinema_transition_policy_tests)
+
     add_executable(w3vr_witcher_sense_extent_policy_tests
         tests/witcher_sense_extent_policy_tests.cpp
     )
