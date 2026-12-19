@@ -267,9 +267,13 @@ std::filesystem::path OriginalSettingsBackupPath(const ConfigPaths& paths);
 bool HasOriginalSettingsBackup(const ConfigPaths& paths);
 bool ConfigureGameSettingsForVr(const ConfigPaths& paths,
     const std::string& template_contents, std::wstring& error);
+// Graphics quality the 5.x "Configure Settings for VR" button writes. Each
+// preset sets every key of one game option level (see
+// ConfigureRemasteredGameSettingsForVr). High is the tested VR baseline.
 enum class RemasteredVrPreset {
-    Default,
+    Medium,
     High,
+    Ultra,
 };
 
 // Remastered 5.x counterpart of ConfigureGameSettingsForVr: sets the VR
@@ -277,7 +281,7 @@ enum class RemasteredVrPreset {
 // everything else (the 4.04 template must never be applied to 5.x).
 bool ConfigureRemasteredGameSettingsForVr(
     const ConfigPaths& paths, std::wstring& error,
-    RemasteredVrPreset preset = RemasteredVrPreset::Default);
+    RemasteredVrPreset preset = RemasteredVrPreset::High);
 bool RestoreOriginalGameSettings(const ConfigPaths& paths, std::wstring& error);
 
 } // namespace w3vr

@@ -1955,27 +1955,59 @@ void TestRemasteredVrSettingsAndRestore(const w3vr::ConfigPaths& paths) {
         configured->Get("Hud", "SubtitleScale") == "10" &&
         configured->Get("Hud", "DialogChoiceScale") == "10" &&
         configured->Get("Hud", "OnelinerScale") == "10" &&
-        configured->Get("Rendering", "MaxTextureSize") == "2048" &&
         configured->Get("Rendering/RT", "EnableRT") == "false" &&
         configured->Get("Rendering/RT/PathTracer", "PTEnable") == "false" &&
         configured->Get("Visuals", "HdrEnabled") == "false" &&
+        configured->Get("PostProcess", "SSAOEnabled") == "3" &&
+        configured->Get("Rendering/Shadows", "ScreenShadows") == "true" &&
         configured->Get("Gameplay", "EnableAlternateExplorationCamera") == "1" &&
         configured->Get("Gameplay", "EnableAlternateCombatCamera") == "1",
-        "Remastered Default VR settings were not applied");
-    Require(configured->Get("PostProcess", "GTAOQuality") == "3" &&
-        configured->Get("Galaxy", "tokenRefA") == "user-secret" &&
+        "Remastered VR settings were not applied");
+    // The default preset is VR High: complete game High levels, Medium grass.
+    Require(configured->Get("PostProcess", "GTAOQuality") == "2" &&
+        configured->Get("Rendering", "MaxTextureSize") == "2048" &&
+        configured->Get("Rendering", "TextureMemoryBudget") == "800" &&
+        configured->Get("Rendering", "TextureMipBias") == "-0.4" &&
+        configured->Get("Rendering", "CascadeShadowmapSize") == "2048" &&
+        configured->Get("Rendering", "CascadeShadowQuality") == "1" &&
+        configured->Get("Rendering", "GrassDensity") == "2400.0" &&
+        configured->Get("Rendering", "MeshLODDistanceScale") == "1.2" &&
+        configured->Get("Rendering", "GlobalOceanTesselationFactor") == "32" &&
+        configured->Get("Rendering/SpeedTree", "FoliageDistanceScale") == "1.5" &&
+        configured->Get("Gameplay/EntityPool", "SpawnedLimit") == "130",
+        "Remastered VR High preset was not applied");
+    Require(configured->Get("Galaxy", "tokenRefA") == "user-secret" &&
         configured->Get("Input", "InvertCameraY") == "true",
-        "Remastered Default configure must keep all other settings");
+        "Remastered configure must keep all other settings");
+
+    // Presets are complete: switching Ultra -> Medium -> High ends in exactly
+    // the same file as applying High directly.
+    const std::string high_only = Read(paths.game_settings);
     Require(w3vr::ConfigureRemasteredGameSettingsForVr(
-            paths, error, w3vr::RemasteredVrPreset::High),
-        "Remastered High VR settings failed");
-    auto configured_high = w3vr::IniDocument::Load(paths.game_settings, error);
-    Require(configured_high.has_value() &&
-        configured_high->Get("PostProcess", "GTAOQuality") == "2" &&
-        configured_high->Get("Rendering", "CascadeShadowmapSize") == "2048" &&
-        configured_high->Get("Rendering", "GrassDensity") == "2400" &&
-        configured_high->Get("Rendering/SpeedTree", "FoliageDistanceScale") == "1.5",
-        "Remastered High VR preset settings were not applied");
+            paths, error, w3vr::RemasteredVrPreset::Ultra),
+        "Remastered VR Ultra settings failed");
+    auto configured_ultra = w3vr::IniDocument::Load(paths.game_settings, error);
+    Require(configured_ultra.has_value() &&
+        configured_ultra->Get("PostProcess", "GTAOQuality") == "3" &&
+        configured_ultra->Get("Rendering", "MaxTextureSize") == "4096" &&
+        configured_ultra->Get("Rendering", "CascadeShadowmapSize") == "3072" &&
+        configured_ultra->Get("Rendering", "GrassDensity") == "4750.0",
+        "Remastered VR Ultra preset was not applied");
+    Require(w3vr::ConfigureRemasteredGameSettingsForVr(
+            paths, error, w3vr::RemasteredVrPreset::Medium),
+        "Remastered VR Medium settings failed");
+    auto configured_medium = w3vr::IniDocument::Load(paths.game_settings, error);
+    Require(configured_medium.has_value() &&
+        configured_medium->Get("PostProcess", "GTAOQuality") == "1" &&
+        configured_medium->Get("Rendering", "TextureMemoryBudget") == "600" &&
+        configured_medium->Get("Rendering", "CascadeShadowmapSize") == "1024" &&
+        configured_medium->Get("Rendering", "GrassDensity") == "2400.0" &&
+        configured_medium->Get("Gameplay/EntityPool", "SpawnedLimit") == "100",
+        "Remastered VR Medium preset was not applied");
+    Require(w3vr::ConfigureRemasteredGameSettingsForVr(
+            paths, error, w3vr::RemasteredVrPreset::High) &&
+        Read(paths.game_settings) == high_only,
+        "Remastered VR presets must not depend on the previous preset");
     Require(w3vr::RestoreOriginalGameSettings(paths, error) &&
         Read(paths.game_settings) == original,
         "Remastered restore did not reproduce the original file");

@@ -2349,33 +2349,185 @@ bool ConfigureRemasteredGameSettingsForVr(
         {"Hud", "SubtitleScale", "10"},
         {"Hud", "DialogChoiceScale", "10"},
         {"Hud", "OnelinerScale", "10"},
-        // High textures (5.02 resets texture quality to Low on many systems).
-        {"Rendering", "MaxTextureSize", "2048"},
-        {"Rendering", "MaxTextureArraySize", "2048"},
-        {"Rendering", "TextureMemoryBudget", "800"},
-        {"Rendering", "MaxTextureAnizotropy", "8"},
-        {"Rendering", "TextureMipBias", "-0.4"},
+        // Game AO mode GTAO and screen-space contact shadows, as in every game
+        // preset; the GTAO quality follows the VR preset below.
+        {"PostProcess", "SSAOEnabled", "3"},
+        {"Rendering/Shadows", "ScreenShadows", "true"},
     };
     for (const auto& setting : kSettings) {
         configured->Set(setting.section, setting.key, setting.value);
     }
 
-    if (preset == RemasteredVrPreset::High) {
-        static constexpr Setting kHighSettings[] = {
-            {"PostProcess", "SSAOEnabled", "3"},
-            {"PostProcess", "GTAOQuality", "2"},
-            {"Rendering", "CascadeShadowmapSize", "2048"},
-            {"Rendering", "CascadeShadowQuality", "1"},
-            {"Rendering", "GrassDensity", "2400"},
-            {"Rendering", "MeshRenderingDistanceScale", "1.5"},
-            {"Rendering", "MeshLODDistanceScale", "1.2"},
-            {"Rendering/SpeedTree", "FoliageDistanceScale", "1.5"},
-            {"Rendering/SpeedTree", "GrassDistanceScale", "2"},
-            {"Rendering/Shadows", "ScreenShadows", "true"},
-        };
-        for (const auto& setting : kHighSettings) {
-            configured->Set(setting.section, setting.key, setting.value);
-        }
+    // Graphics quality: each VR preset writes every key of one game option
+    // level (graphics.xml, identical on 5.01 and 5.02), so the game menu shows
+    // that level instead of "Custom" and the result does not depend on the
+    // previous settings. VR High is the tested baseline (the 4.04 VR profile's
+    // levels with High textures); VR Ultra is the game's Ultra level, untested
+    // in the headset.
+    static constexpr Setting kPresetMedium[] = {
+        // Textures: Medium
+        {"TextureStreaming", "MaxResidentMipMap", "6"},
+        {"Rendering", "MaxTextureSize", "2048"},
+        {"Rendering", "MaxAtlasTextureSize", "2048"},
+        {"Rendering", "TextureDownscale", "1"},
+        {"Rendering", "DetailTextureDownscale", "1"},
+        {"Rendering", "AtlasTextureDownscale", "1"},
+        {"Rendering", "TextureMemoryBudget", "600"},
+        {"Rendering", "TextureMemoryGUIBudget", "80"},
+        {"Rendering", "TextureTimeBudget", "10"},
+        {"Rendering", "TextureInFlightBudget", "500"},
+        {"Rendering", "MaxTextureAnizotropy", "4"},
+        {"Rendering", "TextureMipBias", "0"},
+        {"Streaming/Textures", "CinematicModeMipBias", "1"},
+        // Level of detail: Medium
+        {"LevelOfDetail", "DecalsHideDistance", "30"},
+        {"Rendering", "MeshLODDistanceScale", "1"},
+        {"Rendering", "MeshRenderingDistanceScale", "1.5"},
+        // Water: Medium
+        {"Rendering", "GlobalOceanTesselationFactor", "16"},
+        {"Rendering", "UseDynamicWaterSimulation", "false"},
+        // Terrain: Medium
+        {"Rendering", "TerrainErrorMetricMultiplier", "20"},
+        {"Rendering", "TerrainScreenSpaceErrorThreshold", "3.0"},
+        {"Rendering", "TerrainScreenSpaceErrorThresholdFar", "7.0"},
+        // Shadows: Medium
+        {"Rendering", "CascadeShadowFadeTreshold", "1.5"},
+        {"Rendering", "CascadeShadowDistanceScale0", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale1", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale2", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale3", "1.0"},
+        {"Rendering", "CascadeShadowQuality", "0"},
+        {"Rendering", "CascadeShadowmapSize", "1024"},
+        {"Rendering", "MaxCascadeCount", "4"},
+        {"Rendering", "MaxTerrainShadowAtlasCount", "3"},
+        {"Rendering", "MaxCubeShadowSize", "512"},
+        {"Rendering", "MaxSpotShadowSize", "512"},
+        // Grass density: Medium
+        {"Rendering", "GrassDensity", "2400.0"},
+        // Foliage visibility: Medium
+        {"Foliage", "MaxVisibilityDepth", "8"},
+        {"Rendering/SpeedTree", "FoliageDistanceScale", "1.2"},
+        {"Rendering/SpeedTree", "GrassDistanceScale", "1.5"},
+        {"Rendering/SpeedTree", "GrassRingSize", "3145728"},
+        {"Rendering/SpeedTree", "FoliageShadowDistanceScale", "12.0"},
+        // Number of NPCs: Medium
+        {"Gameplay/EntityPool", "SpawnedLimit", "100"},
+        // GTAO quality: Medium
+        {"PostProcess", "GTAOQuality", "1"},
+    };
+    static constexpr Setting kPresetHigh[] = {
+        // Textures: High
+        {"TextureStreaming", "MaxResidentMipMap", "6"},
+        {"Rendering", "MaxTextureSize", "2048"},
+        {"Rendering", "MaxAtlasTextureSize", "2048"},
+        {"Rendering", "TextureDownscale", "0"},
+        {"Rendering", "DetailTextureDownscale", "0"},
+        {"Rendering", "AtlasTextureDownscale", "0"},
+        {"Rendering", "TextureMemoryBudget", "800"},
+        {"Rendering", "TextureMemoryGUIBudget", "80"},
+        {"Rendering", "TextureTimeBudget", "10"},
+        {"Rendering", "TextureInFlightBudget", "500"},
+        {"Rendering", "MaxTextureAnizotropy", "8"},
+        {"Rendering", "TextureMipBias", "-0.4"},
+        {"Streaming/Textures", "CinematicModeMipBias", "1"},
+        // Level of detail: High
+        {"LevelOfDetail", "DecalsHideDistance", "40"},
+        {"Rendering", "MeshLODDistanceScale", "1.2"},
+        {"Rendering", "MeshRenderingDistanceScale", "1.5"},
+        // Water: High
+        {"Rendering", "GlobalOceanTesselationFactor", "32"},
+        {"Rendering", "UseDynamicWaterSimulation", "true"},
+        // Terrain: High
+        {"Rendering", "TerrainErrorMetricMultiplier", "10"},
+        {"Rendering", "TerrainScreenSpaceErrorThreshold", "2.0"},
+        {"Rendering", "TerrainScreenSpaceErrorThresholdFar", "5.0"},
+        // Shadows: High
+        {"Rendering", "CascadeShadowFadeTreshold", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale0", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale1", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale2", "1.2"},
+        {"Rendering", "CascadeShadowDistanceScale3", "1.2"},
+        {"Rendering", "CascadeShadowQuality", "1"},
+        {"Rendering", "CascadeShadowmapSize", "2048"},
+        {"Rendering", "MaxCascadeCount", "4"},
+        {"Rendering", "MaxTerrainShadowAtlasCount", "4"},
+        {"Rendering", "MaxCubeShadowSize", "512"},
+        {"Rendering", "MaxSpotShadowSize", "512"},
+        // Grass density: Medium
+        {"Rendering", "GrassDensity", "2400.0"},
+        // Foliage visibility: High
+        {"Foliage", "MaxVisibilityDepth", "12"},
+        {"Rendering/SpeedTree", "FoliageDistanceScale", "1.5"},
+        {"Rendering/SpeedTree", "GrassDistanceScale", "2"},
+        {"Rendering/SpeedTree", "GrassRingSize", "6291456"},
+        {"Rendering/SpeedTree", "FoliageShadowDistanceScale", "16.0"},
+        // Number of NPCs: High
+        {"Gameplay/EntityPool", "SpawnedLimit", "130"},
+        // GTAO quality: High
+        {"PostProcess", "GTAOQuality", "2"},
+    };
+    static constexpr Setting kPresetUltra[] = {
+        // Textures: Ultra
+        {"TextureStreaming", "MaxResidentMipMap", "6"},
+        {"Rendering", "MaxTextureSize", "4096"},
+        {"Rendering", "MaxAtlasTextureSize", "4096"},
+        {"Rendering", "TextureDownscale", "0"},
+        {"Rendering", "DetailTextureDownscale", "0"},
+        {"Rendering", "AtlasTextureDownscale", "0"},
+        {"Rendering", "TextureMemoryBudget", "1200"},
+        {"Rendering", "TextureMemoryGUIBudget", "80"},
+        {"Rendering", "TextureTimeBudget", "10"},
+        {"Rendering", "TextureInFlightBudget", "500"},
+        {"Rendering", "MaxTextureAnizotropy", "16"},
+        {"Rendering", "TextureMipBias", "-1.0"},
+        {"Streaming/Textures", "CinematicModeMipBias", "1"},
+        // Level of detail: Ultra
+        {"LevelOfDetail", "DecalsHideDistance", "80"},
+        {"Rendering", "MeshLODDistanceScale", "1.3"},
+        {"Rendering", "MeshRenderingDistanceScale", "1.5"},
+        // Water: Ultra
+        {"Rendering", "GlobalOceanTesselationFactor", "48"},
+        {"Rendering", "UseDynamicWaterSimulation", "true"},
+        // Terrain: Ultra
+        {"Rendering", "TerrainErrorMetricMultiplier", "6"},
+        {"Rendering", "TerrainScreenSpaceErrorThreshold", "1.6"},
+        {"Rendering", "TerrainScreenSpaceErrorThresholdFar", "3.5"},
+        // Shadows: Ultra
+        {"Rendering", "CascadeShadowFadeTreshold", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale0", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale1", "1.0"},
+        {"Rendering", "CascadeShadowDistanceScale2", "1.5"},
+        {"Rendering", "CascadeShadowDistanceScale3", "1.5"},
+        {"Rendering", "CascadeShadowQuality", "1"},
+        {"Rendering", "CascadeShadowmapSize", "3072"},
+        {"Rendering", "MaxCascadeCount", "4"},
+        {"Rendering", "MaxTerrainShadowAtlasCount", "4"},
+        {"Rendering", "MaxCubeShadowSize", "512"},
+        {"Rendering", "MaxSpotShadowSize", "512"},
+        // Grass density: Ultra
+        {"Rendering", "GrassDensity", "4750.0"},
+        // Foliage visibility: Ultra
+        {"Foliage", "MaxVisibilityDepth", "24"},
+        {"Rendering/SpeedTree", "FoliageDistanceScale", "1.8"},
+        {"Rendering/SpeedTree", "GrassDistanceScale", "2.5"},
+        {"Rendering/SpeedTree", "GrassRingSize", "8388608"},
+        {"Rendering/SpeedTree", "FoliageShadowDistanceScale", "48.0"},
+        // Number of NPCs: Ultra
+        {"Gameplay/EntityPool", "SpawnedLimit", "150"},
+        // GTAO quality: Ultra
+        {"PostProcess", "GTAOQuality", "3"},
+    };
+    const Setting* preset_begin = std::begin(kPresetHigh);
+    const Setting* preset_end = std::end(kPresetHigh);
+    if (preset == RemasteredVrPreset::Medium) {
+        preset_begin = std::begin(kPresetMedium);
+        preset_end = std::end(kPresetMedium);
+    } else if (preset == RemasteredVrPreset::Ultra) {
+        preset_begin = std::begin(kPresetUltra);
+        preset_end = std::end(kPresetUltra);
+    }
+    for (const Setting* setting = preset_begin; setting != preset_end; ++setting) {
+        configured->Set(setting->section, setting->key, setting->value);
     }
 
     const auto backup = OriginalSettingsBackupPath(paths);

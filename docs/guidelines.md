@@ -357,8 +357,9 @@ Temporary builds and large files go to `tmp/` (ignored), not into the source tre
   `SSAOEnabled`). The current 4.04 profile (`launcher/vr_dx12user.settings`) must never be
   applied to 5.x. Keep the list of manual deviations up to date until the launcher implements it.
   Implemented on 2026-10-17: on 5.x the button calls `ConfigureRemasteredGameSettingsForVr`
-  (`launcher/config.cpp`), which sets the list below in the existing settings file and keeps
-  everything else; new 5.x findings go into that table and this list.
+  (`launcher/config.cpp`), which sets the list below plus one graphics quality preset in the
+  existing settings file and keeps everything else; new 5.x findings go into that table and this
+  list.
 
   5.x VR settings the button must write (verified so far; details in
   `docs/remaster-port-status.md`):
@@ -390,9 +391,25 @@ Temporary builds and large files go to `tmp/` (ignored), not into the source tre
     `AllowLensEffects=false`, `AllowVignette=false`, `AllowChromaticAberration=false`;
     `[Rendering] SSREnabled=false`, `HairWorksLevel=0`. Motion blur is the suspected cause of
     a whole image smeared towards the centre on the Linux test, where the setup tool did not turn
-    it off (two eyes per game tick).
-  - The full list the launcher writes is `kSettings` in `ConfigureRemasteredGameSettingsForVr`
-    (`launcher/config.cpp`); other setup tools (the Linux tool) should write the same list.
+    it off (two eyes per game tick). `[PostProcess] AllowBloom=false` as well.
+  - `[PostProcess] SharpenStrength=1` (5.02 sharpening Low, as in every game preset; the 5.01 key
+    `SharpenAmount` stays 0), `SSAOEnabled=3` (GTAO, as in every game preset) and
+    `[Rendering/Shadows] ScreenShadows=true`.
+  - Borderless fullscreen (`[Viewport] FullScreenMode=1`) for the desktop spectator view, and
+    larger subtitles and dialog choices for reading in VR (`[Hud] SubtitleScale=10`,
+    `DialogChoiceScale=10`, `OnelinerScale=10`, the slider maximum).
+  - One graphics quality preset, chosen in a dialog: VR Medium, VR High (default, the tested
+    baseline) or VR Ultra (experimental, untested in the headset). Each preset writes every key of
+    one level of the game's quality options (`Virtual_*OptionVar` in `graphics.xml`, identical on
+    5.01 and 5.02): textures, level of detail, water, terrain, shadows, grass density, foliage
+    visibility, number of NPCs and GTAO quality. The game menu then shows normal levels instead of
+    "Custom", and the result does not depend on the previous settings. VR Medium uses Medium
+    everywhere; VR High uses High everywhere except Medium grass density (the levels of the 4.04
+    VR profile, with High textures); VR Ultra uses the game's Ultra level (not Ultra+).
+  - The full lists the launcher writes are `kSettings` and `kPresetMedium/High/Ultra` in
+    `ConfigureRemasteredGameSettingsForVr` (`launcher/config.cpp`); the Linux tool writes the same
+    lists (`REMASTER_VR_SETTINGS`, `REMASTER_VR_PRESETS`, `--graphics-preset`;
+    `tests/linux_remaster_settings_contract.cmake` keeps them equal).
   - The colour-blindness filter must stay off (the mod's replacement HUD composite does not
     reproduce it).
   - Per-eye render size = the OpenXR runtime's recommended size (INI `render_width/height`; the
