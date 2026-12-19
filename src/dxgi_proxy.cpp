@@ -54,6 +54,7 @@
 #include "thread_stack_sampler.h"
 #include "shadow_cascade_authority_policy.h"
 #include "smoke_eye_authority_policy.h"
+#include "spectator_view_policy.h"
 #include "taau_submission_policy.h"
 #include "witcher_sense_extent_policy.h"
 #include "world_detail_range_policy.h"
@@ -604,6 +605,11 @@ struct Config {
     bool hmd_freelook{false};
     bool hmd_compositor_only{false};
     bool disable_desktop_vsync{true};
+    bool spectator_enabled{true};
+    int spectator_eye{1};
+    float spectator_fov{90.0f};
+    bool spectator_fullscreen{true};
+    int spectator_hud{1};
     bool pipeline_frame_wait{true};
     float hmd_yaw_scale{1.0f};
     float hmd_pitch_scale{1.0f};
@@ -17021,6 +17027,16 @@ void load_config() {
             "openxr", "hmd_compositor_only", false);
         g_config.disable_desktop_vsync = read_ini_bool(
             "openxr", "disable_desktop_vsync", true);
+        g_config.spectator_enabled = read_ini_bool(
+            "openxr", "spectator_enabled", true);
+        g_config.spectator_eye = w3vr::spectator::clamp_spectator_eye(
+            read_ini_int("openxr", "spectator_eye", 1));
+        g_config.spectator_fov = w3vr::spectator::clamp_target_hfov_deg(
+            read_ini_float("openxr", "spectator_fov", 90.0f));
+        g_config.spectator_fullscreen = read_ini_bool(
+            "openxr", "spectator_fullscreen", true);
+        g_config.spectator_hud = w3vr::spectator::clamp_spectator_hud_mode(
+            read_ini_int("openxr", "spectator_hud", 1));
         g_config.pipeline_frame_wait = read_ini_bool(
             "openxr", "pipeline_frame_wait", true);
         g_config.hmd_yaw_scale = std::clamp(
@@ -55648,7 +55664,10 @@ bool composite_mode3_hud_into_projection_image(
     uint64_t scene_pair_id,
     Mode3HudProjectionRoute route,
     const CinemaHudProjectionParameters* cinema_parameters,
-    uint32_t consumer_slots[2]) {
+    uint32_t consumer_slots[2],
+    ID3D12Resource** out_spectator_hud_source = nullptr,
+    DXGI_FORMAT* out_spectator_hud_format = nullptr,
+    uint32_t spectator_hud_eye = 1) {
     ID3D12Resource* sources[2]{};
     DXGI_FORMAT source_formats[2]{
         DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN};
@@ -55740,6 +55759,13 @@ bool composite_mode3_hud_into_projection_image(
         }
         if (source_formats[eye] == DXGI_FORMAT_UNKNOWN) {
             source_formats[eye] = source_descs[eye].Format;
+        }
+    }
+    if (out_spectator_hud_source != nullptr) {
+        const uint32_t chosen_eye = spectator_hud_eye <= 0u ? 0u : 1u;
+        *out_spectator_hud_source = sources[chosen_eye];
+        if (out_spectator_hud_format != nullptr) {
+            *out_spectator_hud_format = source_formats[chosen_eye];
         }
     }
 
@@ -56406,6 +56432,923 @@ float4 ps_main(PixelInput input) : SV_Target0 {
         "Cinema anchored stereo projection pipeline ready descriptors=%u format=%u",
         descriptor_count, static_cast<unsigned>(target_format));
     return true;
+}
+
+// [FEATURE:DESKTOP-SPECTATOR-VIEW] Undistorted single-eye desktop mirror
+// with HUD and configurable horizontal FOV. Captures the chosen eye slice
+// from the finalized OpenXR swapchain image (after HUD composite) into a
+// dedicated cache texture, then blits it onto every desktop Present with an
+// aspect- and FOV-corrected UV crop so the monitor never flickers or stretches.
+constexpr size_t kSpectatorAllocatorCount = 3;
+ID3D12Resource* g_spectator_eye_cache{};
+UINT g_spectator_eye_cache_width{};
+UINT g_spectator_eye_cache_height{};
+DXGI_FORMAT g_spectator_eye_cache_source_format{DXGI_FORMAT_UNKNOWN};
+bool g_spectator_eye_cache_valid{};
+w3vr::spectator::SourceSubRect g_spectator_eye_subrect{};
+w3vr::spectator::EyeFovTangents g_spectator_eye_fov{};
+bool g_spectator_eye_is_menu{};
+bool g_spectator_eye_is_flat_cinema{};
+
+ID3D12Resource* g_spectator_hud_cache{};
+UINT g_spectator_hud_cache_width{};
+UINT g_spectator_hud_cache_height{};
+DXGI_FORMAT g_spectator_hud_cache_source_format{DXGI_FORMAT_UNKNOWN};
+bool g_spectator_hud_cache_valid{};
+
+ID3D12RootSignature* g_spectator_root_signature{};
+ID3D12PipelineState* g_spectator_pipeline{};
+ID3D12PipelineState* g_spectator_hud_pipeline{};
+DXGI_FORMAT g_spectator_pipeline_rtv_format{DXGI_FORMAT_UNKNOWN};
+ID3D12DescriptorHeap* g_spectator_srv_heap{};
+UINT g_spectator_srv_increment{};
+ID3D12DescriptorHeap* g_spectator_rtv_heap{};
+std::array<ID3D12CommandAllocator*, kSpectatorAllocatorCount> g_spectator_allocators{};
+std::array<uint64_t, kSpectatorAllocatorCount> g_spectator_allocator_fences{};
+size_t g_spectator_allocator_index{};
+ID3D12GraphicsCommandList* g_spectator_command_list{};
+ID3D12Fence* g_spectator_fence{};
+HANDLE g_spectator_fence_event{};
+uint64_t g_spectator_fence_value{};
+bool g_spectator_fullscreen_applied{};
+bool g_spectator_first_present_logged{};
+bool g_spectator_gameplay_present_logged{};
+
+DXGI_FORMAT spectator_typeless_format(DXGI_FORMAT format) {
+    switch (format) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        default:
+            return format;
+    }
+}
+
+bool spectator_format_is_srgb(DXGI_FORMAT format) {
+    return format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+        format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+}
+
+DXGI_FORMAT spectator_srv_format(DXGI_FORMAT source_format, DXGI_FORMAT rtv_format) {
+    const bool rtv_srgb = spectator_format_is_srgb(rtv_format);
+    switch (source_format) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            return rtv_srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            return rtv_srgb ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM;
+        default:
+            return source_format;
+    }
+}
+
+void wait_for_spectator_gpu() {
+    if (g_spectator_fence == nullptr || g_spectator_fence_value == 0) {
+        return;
+    }
+    if (g_spectator_fence->GetCompletedValue() >= g_spectator_fence_value) {
+        return;
+    }
+    if (g_spectator_fence_event != nullptr) {
+        g_spectator_fence->SetEventOnCompletion(
+            g_spectator_fence_value, g_spectator_fence_event);
+        WaitForSingleObject(g_spectator_fence_event, 2000);
+    }
+}
+
+bool ensure_spectator_command_objects() {
+    if (g_d3d12_device == nullptr) {
+        return false;
+    }
+    if (g_spectator_fence == nullptr) {
+        if (FAILED(g_d3d12_device->CreateFence(
+                0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_spectator_fence))) ||
+            g_spectator_fence == nullptr) {
+            return false;
+        }
+        g_spectator_fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    for (size_t i = 0; i < kSpectatorAllocatorCount; ++i) {
+        if (g_spectator_allocators[i] == nullptr) {
+            if (FAILED(g_d3d12_device->CreateCommandAllocator(
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    IID_PPV_ARGS(&g_spectator_allocators[i]))) ||
+                g_spectator_allocators[i] == nullptr) {
+                return false;
+            }
+        }
+    }
+    if (g_spectator_command_list == nullptr) {
+        if (FAILED(g_d3d12_device->CreateCommandList(
+                0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                g_spectator_allocators[0], nullptr,
+                IID_PPV_ARGS(&g_spectator_command_list))) ||
+            g_spectator_command_list == nullptr) {
+            return false;
+        }
+        g_spectator_command_list->Close();
+    }
+    if (g_spectator_srv_heap == nullptr) {
+        D3D12_DESCRIPTOR_HEAP_DESC srv_desc{};
+        srv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        srv_desc.NumDescriptors = 2;
+        srv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        if (FAILED(g_d3d12_device->CreateDescriptorHeap(
+                &srv_desc, IID_PPV_ARGS(&g_spectator_srv_heap))) ||
+            g_spectator_srv_heap == nullptr) {
+            return false;
+        }
+        g_spectator_srv_increment =
+            g_d3d12_device->GetDescriptorHandleIncrementSize(srv_desc.Type);
+    }
+    if (g_spectator_rtv_heap == nullptr) {
+        D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{};
+        rtv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        rtv_desc.NumDescriptors = 1;
+        rtv_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        if (FAILED(g_d3d12_device->CreateDescriptorHeap(
+                &rtv_desc, IID_PPV_ARGS(&g_spectator_rtv_heap))) ||
+            g_spectator_rtv_heap == nullptr) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ensure_spectator_pipeline(DXGI_FORMAT target_format) {
+    if (g_d3d12_device == nullptr || g_dxc_compiler == nullptr ||
+        target_format == DXGI_FORMAT_UNKNOWN) {
+        return false;
+    }
+    if (g_spectator_pipeline != nullptr &&
+        g_spectator_hud_pipeline != nullptr &&
+        g_spectator_root_signature != nullptr &&
+        g_spectator_pipeline_rtv_format == target_format) {
+        return true;
+    }
+    if (g_spectator_pipeline != nullptr || g_spectator_hud_pipeline != nullptr) {
+        wait_for_spectator_gpu();
+        if (g_spectator_pipeline != nullptr) {
+            g_spectator_pipeline->Release();
+            g_spectator_pipeline = nullptr;
+        }
+        if (g_spectator_hud_pipeline != nullptr) {
+            g_spectator_hud_pipeline->Release();
+            g_spectator_hud_pipeline = nullptr;
+        }
+        g_spectator_pipeline_rtv_format = DXGI_FORMAT_UNKNOWN;
+    }
+
+    static constexpr char kSpectatorVS[] = R"(
+cbuffer SpectatorParams : register(b0) {
+    float4 ndc_rect;
+    float4 uv_rect;
+};
+struct VsOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+VsOut vs_main(uint vid : SV_VertexID) {
+    static const uint kIdx[6] = { 0, 1, 2, 2, 1, 3 };
+    uint c = kIdx[vid];
+    float2 pos = float2(
+        (c & 1u) ? ndc_rect.z : ndc_rect.x,
+        (c & 2u) ? ndc_rect.w : ndc_rect.y);
+    float2 uv = float2(
+        (c & 1u) ? uv_rect.z : uv_rect.x,
+        (c & 2u) ? uv_rect.w : uv_rect.y);
+    VsOut o;
+    o.pos = float4(pos, 0.5, 1.0);
+    o.uv = uv;
+    return o;
+}
+)";
+    static constexpr char kSpectatorPS[] = R"(
+Texture2D<float4> source_tex : register(t0);
+SamplerState linear_clamp : register(s0);
+float4 ps_main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float3 rgb = source_tex.SampleLevel(linear_clamp, uv, 0).rgb;
+    return float4(rgb, 1.0);
+}
+float4 ps_hud(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return source_tex.SampleLevel(linear_clamp, uv, 0);
+}
+)";
+
+    auto compile_stage = [](const char* text, size_t size,
+                            const wchar_t* entry, const wchar_t* target) -> IDxcBlob* {
+        DxcBuffer source{text, size, DXC_CP_UTF8};
+        LPCWSTR args[] = {L"-E", entry, L"-T", target, L"-O3"};
+        IDxcResult* result{};
+        if (FAILED(g_dxc_compiler->Compile(
+                &source, args, static_cast<UINT32>(std::size(args)),
+                nullptr, IID_PPV_ARGS(&result))) ||
+            result == nullptr) {
+            return nullptr;
+        }
+        HRESULT status{};
+        result->GetStatus(&status);
+        if (FAILED(status)) {
+            IDxcBlobUtf8* errors{};
+            result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+            log_line("Spectator view shader compile failed: %s",
+                errors != nullptr ? errors->GetStringPointer() : "unknown");
+            if (errors != nullptr) errors->Release();
+            result->Release();
+            return nullptr;
+        }
+        IDxcBlob* blob{};
+        if (FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&blob), nullptr))) {
+            blob = nullptr;
+        }
+        result->Release();
+        return blob;
+    };
+
+    IDxcBlob* vs = compile_stage(kSpectatorVS, sizeof(kSpectatorVS) - 1, L"vs_main", L"vs_6_0");
+    IDxcBlob* ps = compile_stage(kSpectatorPS, sizeof(kSpectatorPS) - 1, L"ps_main", L"ps_6_0");
+    IDxcBlob* ps_hud = compile_stage(kSpectatorPS, sizeof(kSpectatorPS) - 1, L"ps_hud", L"ps_6_0");
+    if (vs == nullptr || ps == nullptr || ps_hud == nullptr) {
+        if (vs != nullptr) vs->Release();
+        if (ps != nullptr) ps->Release();
+        if (ps_hud != nullptr) ps_hud->Release();
+        return false;
+    }
+
+    if (g_spectator_root_signature == nullptr) {
+        D3D12_DESCRIPTOR_RANGE range{};
+        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range.NumDescriptors = 1;
+        range.BaseShaderRegister = 0;
+
+        D3D12_ROOT_PARAMETER params[2]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[0].DescriptorTable = {1, &range};
+        params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[1].Constants.ShaderRegister = 0;
+        params[1].Constants.Num32BitValues = 8;
+        params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+
+        D3D12_STATIC_SAMPLER_DESC sampler{};
+        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.ShaderRegister = 0;
+        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+
+        D3D12_ROOT_SIGNATURE_DESC root_desc{};
+        root_desc.NumParameters = static_cast<UINT>(std::size(params));
+        root_desc.pParameters = params;
+        root_desc.NumStaticSamplers = 1;
+        root_desc.pStaticSamplers = &sampler;
+        root_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+        ID3DBlob* serialized{};
+        ID3DBlob* errors{};
+        const HRESULT ser_hr = D3D12SerializeRootSignature(
+            &root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
+        if (FAILED(ser_hr) || serialized == nullptr ||
+            FAILED(g_d3d12_device->CreateRootSignature(
+                0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                IID_PPV_ARGS(&g_spectator_root_signature))) ||
+            g_spectator_root_signature == nullptr) {
+            log_line("Spectator view root signature failed hr=0x%08X",
+                static_cast<unsigned>(ser_hr));
+            if (errors != nullptr) errors->Release();
+            if (serialized != nullptr) serialized->Release();
+            vs->Release();
+            ps->Release();
+            ps_hud->Release();
+            return false;
+        }
+        if (errors != nullptr) errors->Release();
+        serialized->Release();
+    }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc{};
+    pso_desc.pRootSignature = g_spectator_root_signature;
+    pso_desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+    pso_desc.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pso_desc.SampleMask = UINT_MAX;
+    pso_desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pso_desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso_desc.RasterizerState.DepthClipEnable = TRUE;
+    pso_desc.DepthStencilState.DepthEnable = FALSE;
+    pso_desc.DepthStencilState.StencilEnable = FALSE;
+    pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso_desc.NumRenderTargets = 1;
+    pso_desc.RTVFormats[0] = target_format;
+    pso_desc.SampleDesc.Count = 1;
+
+    const HRESULT pso_hr = g_d3d12_device->CreateGraphicsPipelineState(
+        &pso_desc, IID_PPV_ARGS(&g_spectator_pipeline));
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC hud_pso_desc = pso_desc;
+    hud_pso_desc.PS = {ps_hud->GetBufferPointer(), ps_hud->GetBufferSize()};
+    auto& rt_blend = hud_pso_desc.BlendState.RenderTarget[0];
+    rt_blend.BlendEnable = TRUE;
+    rt_blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    rt_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    rt_blend.BlendOp = D3D12_BLEND_OP_ADD;
+    rt_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    rt_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    rt_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    const HRESULT hud_pso_hr = g_d3d12_device->CreateGraphicsPipelineState(
+        &hud_pso_desc, IID_PPV_ARGS(&g_spectator_hud_pipeline));
+
+    vs->Release();
+    ps->Release();
+    ps_hud->Release();
+    if (FAILED(pso_hr) || g_spectator_pipeline == nullptr ||
+        FAILED(hud_pso_hr) || g_spectator_hud_pipeline == nullptr) {
+        log_line("Spectator view pipeline failed format=%u hr=0x%08X hud_hr=0x%08X",
+            static_cast<unsigned>(target_format), static_cast<unsigned>(pso_hr),
+            static_cast<unsigned>(hud_pso_hr));
+        return false;
+    }
+    g_spectator_pipeline_rtv_format = target_format;
+    log_line("Spectator view pipeline ready format=%u eye=%d fov=%.1f hud=%d fullscreen=%d",
+        static_cast<unsigned>(target_format), g_config.spectator_eye,
+        g_config.spectator_fov, g_config.spectator_hud,
+        g_config.spectator_fullscreen ? 1 : 0);
+    return true;
+}
+
+void record_spectator_eye_capture(
+    XrEyeSwapchain& swapchain,
+    uint32_t image_index,
+    bool is_menu,
+    const XrRect2Di& active_rect,
+    const XrFovf* eye_fov) {
+    if (!g_config.spectator_enabled || g_d3d12_device == nullptr ||
+        g_xr_command_list == nullptr || image_index >= swapchain.images.size()) {
+        return;
+    }
+    ID3D12Resource* const source = swapchain.images[image_index].texture;
+    if (source == nullptr) {
+        return;
+    }
+    const D3D12_RESOURCE_DESC src_desc = source->GetDesc();
+    if (src_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+        src_desc.Width == 0 || src_desc.Height == 0) {
+        return;
+    }
+    const UINT slice = is_menu
+        ? 0u
+        : static_cast<UINT>(w3vr::spectator::clamp_spectator_eye(g_config.spectator_eye));
+    if (slice >= src_desc.DepthOrArraySize) {
+        return;
+    }
+
+    const UINT width = static_cast<UINT>(src_desc.Width);
+    const UINT height = src_desc.Height;
+    if (g_spectator_eye_cache == nullptr ||
+        g_spectator_eye_cache_width != width ||
+        g_spectator_eye_cache_height != height ||
+        g_spectator_eye_cache_source_format != src_desc.Format) {
+        if (g_spectator_eye_cache != nullptr) {
+            // The cache is written on the XR command list and read by the
+            // desktop blit; both run on the game queue, so drain the whole
+            // queue (not only the last blit) before releasing it.
+            wait_for_xr_gpu();
+            g_spectator_eye_cache->Release();
+            g_spectator_eye_cache = nullptr;
+            g_spectator_eye_cache_valid = false;
+        }
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+
+        D3D12_RESOURCE_DESC dst_desc{};
+        dst_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        dst_desc.Width = width;
+        dst_desc.Height = height;
+        dst_desc.DepthOrArraySize = 1;
+        dst_desc.MipLevels = 1;
+        dst_desc.Format = spectator_typeless_format(src_desc.Format);
+        dst_desc.SampleDesc.Count = 1;
+        dst_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        dst_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+        if (FAILED(g_d3d12_device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &dst_desc,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(&g_spectator_eye_cache))) ||
+            g_spectator_eye_cache == nullptr) {
+            return;
+        }
+        g_spectator_eye_cache->SetName(L"Witcher3VR Spectator Eye Cache");
+        g_spectator_eye_cache_width = width;
+        g_spectator_eye_cache_height = height;
+        g_spectator_eye_cache_source_format = src_desc.Format;
+    }
+
+    D3D12_RESOURCE_BARRIER before[2]{};
+    before[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    before[0].Transition.pResource = source;
+    before[0].Transition.Subresource = slice;
+    before[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    before[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    before[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    before[1].Transition.pResource = g_spectator_eye_cache;
+    before[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    before[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    before[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    g_xr_command_list->ResourceBarrier(2, before);
+
+    D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+    dst_loc.pResource = g_spectator_eye_cache;
+    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst_loc.SubresourceIndex = 0;
+
+    D3D12_TEXTURE_COPY_LOCATION src_loc{};
+    src_loc.pResource = source;
+    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src_loc.SubresourceIndex = slice;
+
+    g_xr_command_list->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+
+    D3D12_RESOURCE_BARRIER after[2]{};
+    after[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    after[0].Transition.pResource = source;
+    after[0].Transition.Subresource = slice;
+    after[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    after[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    after[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    after[1].Transition.pResource = g_spectator_eye_cache;
+    after[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    after[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    after[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    g_xr_command_list->ResourceBarrier(2, after);
+
+    g_spectator_eye_subrect = w3vr::spectator::subrect_from_pixels(
+        active_rect.offset.x, active_rect.offset.y,
+        active_rect.extent.width, active_rect.extent.height,
+        width, height);
+    if (eye_fov != nullptr) {
+        g_spectator_eye_fov = w3vr::spectator::tangents_from_xr_fov(
+            eye_fov->angleLeft, eye_fov->angleRight,
+            eye_fov->angleUp, eye_fov->angleDown);
+    } else {
+        g_spectator_eye_fov = {};
+    }
+    g_spectator_eye_is_menu = is_menu;
+    g_spectator_eye_is_flat_cinema = false;
+    g_spectator_eye_cache_valid = true;
+}
+
+void record_spectator_flat_source_capture(
+    ID3D12Resource* source,
+    D3D12_RESOURCE_STATES source_state) {
+    if (!g_config.spectator_enabled || g_d3d12_device == nullptr ||
+        g_xr_command_list == nullptr || source == nullptr) {
+        return;
+    }
+    const D3D12_RESOURCE_DESC src_desc = source->GetDesc();
+    if (src_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+        src_desc.Width == 0 || src_desc.Height == 0) {
+        return;
+    }
+    const UINT width = static_cast<UINT>(src_desc.Width);
+    const UINT height = src_desc.Height;
+    if (g_spectator_eye_cache == nullptr ||
+        g_spectator_eye_cache_width != width ||
+        g_spectator_eye_cache_height != height ||
+        g_spectator_eye_cache_source_format != src_desc.Format) {
+        if (g_spectator_eye_cache != nullptr) {
+            // The cache is written on the XR command list and read by the
+            // desktop blit; both run on the game queue, so drain the whole
+            // queue (not only the last blit) before releasing it.
+            wait_for_xr_gpu();
+            g_spectator_eye_cache->Release();
+            g_spectator_eye_cache = nullptr;
+            g_spectator_eye_cache_valid = false;
+        }
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC dst_desc{};
+        dst_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        dst_desc.Width = width;
+        dst_desc.Height = height;
+        dst_desc.DepthOrArraySize = 1;
+        dst_desc.MipLevels = 1;
+        dst_desc.Format = spectator_typeless_format(src_desc.Format);
+        dst_desc.SampleDesc.Count = 1;
+        dst_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        if (FAILED(g_d3d12_device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &dst_desc,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(&g_spectator_eye_cache))) ||
+            g_spectator_eye_cache == nullptr) {
+            return;
+        }
+        g_spectator_eye_cache->SetName(L"Witcher3VR Spectator Eye Cache");
+        g_spectator_eye_cache_width = width;
+        g_spectator_eye_cache_height = height;
+        g_spectator_eye_cache_source_format = src_desc.Format;
+    }
+
+    D3D12_RESOURCE_BARRIER to_copy[2]{};
+    UINT count = 0;
+    if (source_state != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        to_copy[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_copy[count].Transition.pResource = source;
+        to_copy[count].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        to_copy[count].Transition.StateBefore = source_state;
+        to_copy[count].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        ++count;
+    }
+    to_copy[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    to_copy[count].Transition.pResource = g_spectator_eye_cache;
+    to_copy[count].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    to_copy[count].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    to_copy[count].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    ++count;
+    g_xr_command_list->ResourceBarrier(count, to_copy);
+
+    D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+    dst_loc.pResource = g_spectator_eye_cache;
+    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst_loc.SubresourceIndex = 0;
+    D3D12_TEXTURE_COPY_LOCATION src_loc{};
+    src_loc.pResource = source;
+    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src_loc.SubresourceIndex = 0;
+    g_xr_command_list->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+
+    for (UINT i = 0; i < count; ++i) {
+        std::swap(to_copy[i].Transition.StateBefore, to_copy[i].Transition.StateAfter);
+    }
+    g_xr_command_list->ResourceBarrier(count, to_copy);
+
+    g_spectator_eye_subrect = {0.0f, 0.0f, 1.0f, 1.0f};
+    g_spectator_eye_fov = {};
+    g_spectator_eye_is_menu = false;
+    g_spectator_eye_is_flat_cinema = true;
+    g_spectator_eye_cache_valid = true;
+}
+
+void record_spectator_hud_capture(
+    ID3D12Resource* hud_source,
+    DXGI_FORMAT hud_format) {
+    if (!g_config.spectator_enabled || g_config.spectator_hud != 1 ||
+        g_d3d12_device == nullptr || g_xr_command_list == nullptr ||
+        hud_source == nullptr) {
+        g_spectator_hud_cache_valid = false;
+        return;
+    }
+    const D3D12_RESOURCE_DESC src_desc = hud_source->GetDesc();
+    if (src_desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
+        src_desc.Width == 0 || src_desc.Height == 0) {
+        g_spectator_hud_cache_valid = false;
+        return;
+    }
+    const UINT width = static_cast<UINT>(src_desc.Width);
+    const UINT height = src_desc.Height;
+    const DXGI_FORMAT effective_fmt =
+        hud_format != DXGI_FORMAT_UNKNOWN ? hud_format : src_desc.Format;
+    if (g_spectator_hud_cache == nullptr ||
+        g_spectator_hud_cache_width != width ||
+        g_spectator_hud_cache_height != height ||
+        g_spectator_hud_cache_source_format != effective_fmt) {
+        if (g_spectator_hud_cache != nullptr) {
+            // See the eye cache: drain the game queue before releasing.
+            wait_for_xr_gpu();
+            g_spectator_hud_cache->Release();
+            g_spectator_hud_cache = nullptr;
+            g_spectator_hud_cache_valid = false;
+        }
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = 1;
+        heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC dst_desc{};
+        dst_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        dst_desc.Width = width;
+        dst_desc.Height = height;
+        dst_desc.DepthOrArraySize = 1;
+        dst_desc.MipLevels = 1;
+        dst_desc.Format = spectator_typeless_format(src_desc.Format);
+        dst_desc.SampleDesc.Count = 1;
+        dst_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        if (FAILED(g_d3d12_device->CreateCommittedResource(
+                &heap, D3D12_HEAP_FLAG_NONE, &dst_desc,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                IID_PPV_ARGS(&g_spectator_hud_cache))) ||
+            g_spectator_hud_cache == nullptr) {
+            g_spectator_hud_cache_valid = false;
+            return;
+        }
+        g_spectator_hud_cache->SetName(L"Witcher3VR Spectator HUD Cache");
+        g_spectator_hud_cache_width = width;
+        g_spectator_hud_cache_height = height;
+        g_spectator_hud_cache_source_format = effective_fmt;
+    }
+
+    D3D12_RESOURCE_BARRIER before[2]{};
+    before[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    before[0].Transition.pResource = hud_source;
+    before[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    before[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    before[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    before[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    before[1].Transition.pResource = g_spectator_hud_cache;
+    before[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    before[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    before[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    g_xr_command_list->ResourceBarrier(2, before);
+
+    g_xr_command_list->CopyResource(g_spectator_hud_cache, hud_source);
+
+    std::swap(before[0].Transition.StateBefore, before[0].Transition.StateAfter);
+    std::swap(before[1].Transition.StateBefore, before[1].Transition.StateAfter);
+    g_xr_command_list->ResourceBarrier(2, before);
+    g_spectator_hud_cache_valid = true;
+}
+
+void ensure_spectator_fullscreen_window() {
+    if (!g_config.spectator_fullscreen || g_spectator_fullscreen_applied ||
+        test_mode_active() || g_game_hwnd == nullptr ||
+        !IsWindowVisible(g_game_hwnd) || IsIconic(g_game_hwnd)) {
+        return;
+    }
+    HMONITOR monitor = MonitorFromWindow(g_game_hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (monitor == nullptr || !GetMonitorInfoW(monitor, &mi)) {
+        return;
+    }
+    const LONG mon_w = mi.rcMonitor.right - mi.rcMonitor.left;
+    const LONG mon_h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    if (mon_w <= 0 || mon_h <= 0) {
+        return;
+    }
+    RECT win_rect{};
+    const LONG_PTR style = GetWindowLongPtrW(g_game_hwnd, GWL_STYLE);
+    const bool has_frame = (style & (WS_CAPTION | WS_THICKFRAME)) != 0;
+    const bool already_covers = GetWindowRect(g_game_hwnd, &win_rect) &&
+        win_rect.left <= mi.rcMonitor.left &&
+        win_rect.top <= mi.rcMonitor.top &&
+        win_rect.right >= mi.rcMonitor.right &&
+        win_rect.bottom >= mi.rcMonitor.bottom;
+    g_spectator_fullscreen_applied = true;
+    if (!has_frame && already_covers) {
+        return;
+    }
+    const LONG_PTR borderless_style =
+        (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) |
+        WS_POPUP | WS_VISIBLE;
+    SetWindowLongPtrW(g_game_hwnd, GWL_STYLE, borderless_style);
+    SetWindowPos(
+        g_game_hwnd, HWND_TOP,
+        mi.rcMonitor.left, mi.rcMonitor.top, mon_w, mon_h,
+        SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    log_line("Spectator view expanded game window to borderless fullscreen %ldx%ld",
+        mon_w, mon_h);
+}
+
+void present_spectator_view(IDXGISwapChain* swapchain) {
+    if (!g_config.spectator_enabled || !g_xr_session_running ||
+        !g_spectator_eye_cache_valid || g_spectator_eye_cache == nullptr ||
+        swapchain == nullptr || swapchain != g_game_swapchain ||
+        g_d3d12_device == nullptr || g_command_queue == nullptr) {
+        return;
+    }
+    ensure_spectator_fullscreen_window();
+
+    IDXGISwapChain3* swapchain3{};
+    if (FAILED(swapchain->QueryInterface(IID_PPV_ARGS(&swapchain3))) ||
+        swapchain3 == nullptr) {
+        return;
+    }
+    const UINT backbuffer_index = swapchain3->GetCurrentBackBufferIndex();
+    swapchain3->Release();
+
+    ID3D12Resource* backbuffer{};
+    if (FAILED(swapchain->GetBuffer(backbuffer_index, IID_PPV_ARGS(&backbuffer))) ||
+        backbuffer == nullptr) {
+        return;
+    }
+    const D3D12_RESOURCE_DESC bb_desc = backbuffer->GetDesc();
+    if (bb_desc.Width == 0 || bb_desc.Height == 0 ||
+        !ensure_spectator_command_objects() ||
+        !ensure_spectator_pipeline(bb_desc.Format)) {
+        backbuffer->Release();
+        return;
+    }
+
+    UINT win_w = static_cast<UINT>(bb_desc.Width);
+    UINT win_h = bb_desc.Height;
+    if (g_game_hwnd != nullptr) {
+        RECT client{};
+        if (GetClientRect(g_game_hwnd, &client) &&
+            client.right > client.left && client.bottom > client.top) {
+            win_w = static_cast<UINT>(client.right - client.left);
+            win_h = static_cast<UINT>(client.bottom - client.top);
+        }
+    }
+
+    w3vr::spectator::CropRequest req{};
+    req.source_width = g_spectator_eye_cache_width;
+    req.source_height = g_spectator_eye_cache_height;
+    req.window_width = win_w;
+    req.window_height = win_h;
+    req.source_subrect = g_spectator_eye_subrect;
+    req.eye_fov = g_spectator_eye_fov;
+    req.target_hfov_deg = g_spectator_eye_is_flat_cinema ? 0.0f : g_config.spectator_fov;
+    req.preserve_full_frame = g_spectator_eye_is_menu;
+    const auto layout = w3vr::spectator::compute_blit_layout(req);
+
+    g_spectator_allocator_index =
+        (g_spectator_allocator_index + 1) % kSpectatorAllocatorCount;
+    const uint64_t wait_val = g_spectator_allocator_fences[g_spectator_allocator_index];
+    if (wait_val != 0 && g_spectator_fence->GetCompletedValue() < wait_val) {
+        if (g_spectator_fence_event != nullptr) {
+            g_spectator_fence->SetEventOnCompletion(wait_val, g_spectator_fence_event);
+            if (WaitForSingleObject(g_spectator_fence_event, 2000) != WAIT_OBJECT_0) {
+                // With three allocators this should never block; skip the
+                // frame instead of resetting an allocator still in use.
+                log_line("Spectator view allocator wait timed out value=%llu",
+                    static_cast<unsigned long long>(wait_val));
+                backbuffer->Release();
+                return;
+            }
+        }
+    }
+    auto* allocator = g_spectator_allocators[g_spectator_allocator_index];
+    if (FAILED(allocator->Reset()) ||
+        FAILED(g_spectator_command_list->Reset(allocator, nullptr))) {
+        backbuffer->Release();
+        return;
+    }
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc{};
+    srv_desc.Format = spectator_srv_format(
+        g_spectator_eye_cache_source_format, bb_desc.Format);
+    srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv_desc.Texture2D.MipLevels = 1;
+    g_d3d12_device->CreateShaderResourceView(
+        g_spectator_eye_cache, &srv_desc,
+        g_spectator_srv_heap->GetCPUDescriptorHandleForHeapStart());
+
+    const auto rtv_cpu = g_spectator_rtv_heap->GetCPUDescriptorHandleForHeapStart();
+    g_d3d12_device->CreateRenderTargetView(backbuffer, nullptr, rtv_cpu);
+
+    D3D12_RESOURCE_BARRIER to_rtv{};
+    to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    to_rtv.Transition.pResource = backbuffer;
+    to_rtv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    to_rtv.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    to_rtv.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    g_spectator_command_list->ResourceBarrier(1, &to_rtv);
+
+    if (layout.clear_background) {
+        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        g_spectator_command_list->ClearRenderTargetView(rtv_cpu, black, 0, nullptr);
+    }
+
+    ID3D12DescriptorHeap* heaps[] = {g_spectator_srv_heap};
+    if (g_set_descriptor_heaps != nullptr) {
+        g_set_descriptor_heaps(g_spectator_command_list, 1, heaps);
+    } else {
+        g_spectator_command_list->SetDescriptorHeaps(1, heaps);
+    }
+    if (g_set_graphics_root_signature != nullptr) {
+        g_set_graphics_root_signature(g_spectator_command_list, g_spectator_root_signature);
+    } else {
+        g_spectator_command_list->SetGraphicsRootSignature(g_spectator_root_signature);
+    }
+    if (g_set_pipeline_state != nullptr) {
+        g_set_pipeline_state(g_spectator_command_list, g_spectator_pipeline);
+    } else {
+        g_spectator_command_list->SetPipelineState(g_spectator_pipeline);
+    }
+    if (g_set_graphics_root_descriptor_table != nullptr) {
+        g_set_graphics_root_descriptor_table(
+            g_spectator_command_list, 0,
+            g_spectator_srv_heap->GetGPUDescriptorHandleForHeapStart());
+    } else {
+        g_spectator_command_list->SetGraphicsRootDescriptorTable(
+            0, g_spectator_srv_heap->GetGPUDescriptorHandleForHeapStart());
+    }
+
+    const float constants[8]{
+        layout.ndc_left, layout.ndc_top, layout.ndc_right, layout.ndc_bottom,
+        layout.u0, layout.v0, layout.u1, layout.v1};
+    g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 8, constants, 0);
+
+    D3D12_VIEWPORT vp{
+        0.0f, 0.0f,
+        static_cast<float>(bb_desc.Width),
+        static_cast<float>(bb_desc.Height),
+        0.0f, 1.0f};
+    D3D12_RECT sc{
+        0, 0,
+        static_cast<LONG>(bb_desc.Width),
+        static_cast<LONG>(bb_desc.Height)};
+    g_spectator_command_list->RSSetViewports(1, &vp);
+    g_spectator_command_list->RSSetScissorRects(1, &sc);
+    g_spectator_command_list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_spectator_command_list->OMSetRenderTargets(1, &rtv_cpu, FALSE, nullptr);
+    if (g_draw_instanced != nullptr) {
+        g_draw_instanced(g_spectator_command_list, 6, 1, 0, 0);
+    } else {
+        g_spectator_command_list->DrawInstanced(6, 1, 0, 0);
+    }
+
+    if (g_config.spectator_hud == 1 && !g_spectator_eye_is_menu &&
+        g_spectator_hud_cache_valid && g_spectator_hud_cache != nullptr &&
+        g_spectator_hud_pipeline != nullptr) {
+        const auto hud_layout = w3vr::spectator::compute_hud_overlay_layout(
+            g_spectator_hud_cache_width, g_spectator_hud_cache_height,
+            win_w, win_h);
+        D3D12_SHADER_RESOURCE_VIEW_DESC hud_srv_desc{};
+        hud_srv_desc.Format = spectator_srv_format(
+            g_spectator_hud_cache_source_format, bb_desc.Format);
+        hud_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        hud_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        hud_srv_desc.Texture2D.MipLevels = 1;
+        auto hud_srv_cpu = g_spectator_srv_heap->GetCPUDescriptorHandleForHeapStart();
+        hud_srv_cpu.ptr += g_spectator_srv_increment;
+        g_d3d12_device->CreateShaderResourceView(
+            g_spectator_hud_cache, &hud_srv_desc, hud_srv_cpu);
+        auto hud_srv_gpu = g_spectator_srv_heap->GetGPUDescriptorHandleForHeapStart();
+        hud_srv_gpu.ptr += g_spectator_srv_increment;
+
+        if (g_set_pipeline_state != nullptr) {
+            g_set_pipeline_state(g_spectator_command_list, g_spectator_hud_pipeline);
+        } else {
+            g_spectator_command_list->SetPipelineState(g_spectator_hud_pipeline);
+        }
+        if (g_set_graphics_root_descriptor_table != nullptr) {
+            g_set_graphics_root_descriptor_table(g_spectator_command_list, 0, hud_srv_gpu);
+        } else {
+            g_spectator_command_list->SetGraphicsRootDescriptorTable(0, hud_srv_gpu);
+        }
+        const float hud_constants[8]{
+            hud_layout.ndc_left, hud_layout.ndc_top,
+            hud_layout.ndc_right, hud_layout.ndc_bottom,
+            hud_layout.u0, hud_layout.v0, hud_layout.u1, hud_layout.v1};
+        g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 8, hud_constants, 0);
+        if (g_draw_instanced != nullptr) {
+            g_draw_instanced(g_spectator_command_list, 6, 1, 0, 0);
+        } else {
+            g_spectator_command_list->DrawInstanced(6, 1, 0, 0);
+        }
+    }
+
+    D3D12_RESOURCE_BARRIER to_present{};
+    to_present.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    to_present.Transition.pResource = backbuffer;
+    to_present.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    to_present.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+    g_spectator_command_list->ResourceBarrier(1, &to_present);
+
+    if (SUCCEEDED(g_spectator_command_list->Close())) {
+        ID3D12CommandList* lists[] = {g_spectator_command_list};
+        if (g_execute_command_lists != nullptr) {
+            g_execute_command_lists(g_command_queue, 1, lists);
+        } else {
+            g_command_queue->ExecuteCommandLists(1, lists);
+        }
+        const uint64_t sig = ++g_spectator_fence_value;
+        if (SUCCEEDED(g_command_queue->Signal(g_spectator_fence, sig))) {
+            g_spectator_allocator_fences[g_spectator_allocator_index] = sig;
+        }
+        if (!g_spectator_first_present_logged ||
+            (!g_spectator_eye_is_menu && !g_spectator_gameplay_present_logged)) {
+            if (!g_spectator_eye_is_menu) {
+                g_spectator_gameplay_present_logged = true;
+            }
+            g_spectator_first_present_logged = true;
+            log_line(
+                "Spectator view active eye=%d window=%ux%u backbuffer=%ux%u "
+                "source=%ux%u uv=(%.3f,%.3f)-(%.3f,%.3f) menu=%d",
+                g_config.spectator_eye, win_w, win_h,
+                static_cast<unsigned>(bb_desc.Width), bb_desc.Height,
+                g_spectator_eye_cache_width, g_spectator_eye_cache_height,
+                layout.u0, layout.v0, layout.u1, layout.v1,
+                g_spectator_eye_is_menu ? 1 : 0);
+        }
+    }
+    backbuffer->Release();
 }
 
 bool build_anchored_panel_clip_positions(
@@ -60474,6 +61417,7 @@ void render_openxr_test_frame(
         uint32_t image_index{};
         bool acquired{};
         bool command_list_recording{};
+        bool spectator_eye_captured{};
         int64_t flight_xr_record_begin{};
         w3vr::pipeline_flight::GpuToken flight_xr_gpu{};
         const auto mode = g_config.openxr_mode;
@@ -62827,6 +63771,17 @@ void render_openxr_test_frame(
                             cinema_projection_panel_width,
                             cinema_projection_panel_height,
                             cinema_projection_clip_positions);
+                    if (cinema_projection_panel_ready &&
+                        g_config.spectator_enabled &&
+                        g_config.spectator_hud != 2) {
+                        const uint32_t spec_eye = static_cast<uint32_t>(
+                            w3vr::spectator::clamp_spectator_eye(
+                                g_config.spectator_eye));
+                        record_spectator_flat_source_capture(
+                            cinema_sources[spec_eye],
+                            D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        spectator_eye_captured = g_spectator_eye_cache_valid;
+                    }
                 }
 
                 copied_game = fit_projection_ready;
@@ -63317,6 +64272,20 @@ void render_openxr_test_frame(
             (!cinema_panel || cinema_projection_panel_ready) &&
             record_fsr_hudless_xr_color(
                 swapchain, image_index, g_xr_command_allocator_index);
+        if (!spectator_eye_captured && command_list_recording && submitted &&
+            g_config.spectator_enabled && !fullscreen_menu &&
+            g_config.spectator_hud != 2) {
+            const uint32_t spec_eye = static_cast<uint32_t>(
+                w3vr::spectator::clamp_spectator_eye(g_config.spectator_eye));
+            record_spectator_eye_capture(
+                swapchain, image_index, false,
+                projection_views[spec_eye].subImage.imageRect,
+                &projection_views[spec_eye].fov);
+            spectator_eye_captured = g_spectator_eye_cache_valid;
+        }
+        ID3D12Resource* spectator_hud_source{};
+        DXGI_FORMAT spectator_hud_format{DXGI_FORMAT_UNKNOWN};
+        bool spectator_hud_captured{};
         if (command_list_recording && submitted && hud_composite_ready &&
             (!cinema_panel || cinema_projection_panel_ready)) {
             const bool collect_hud_audit =
@@ -63335,6 +64304,8 @@ void render_openxr_test_frame(
                 cinema_projection_panel_height,
                 cinema_projection_aspect_ratio,
                 !manual_cinema};
+            const uint32_t spec_hud_eye = static_cast<uint32_t>(
+                w3vr::spectator::clamp_spectator_eye(g_config.spectator_eye));
             const bool hud_composited =
                 composite_mode3_hud_into_projection_image(
                 swapchain, image_index, projection_image_rect,
@@ -63348,7 +64319,18 @@ void render_openxr_test_frame(
                 projection_views.data(),
                 hud_scene_pair_id, hud_projection_route,
                 cinema_panel ? &cinema_hud_parameters : nullptr,
-                mode3_hud_consumer_slots);
+                mode3_hud_consumer_slots,
+                g_config.spectator_enabled && g_config.spectator_hud == 1
+                    ? &spectator_hud_source : nullptr,
+                g_config.spectator_enabled && g_config.spectator_hud == 1
+                    ? &spectator_hud_format : nullptr,
+                spec_hud_eye);
+            if (hud_composited && g_config.spectator_enabled &&
+                g_config.spectator_hud == 1 && spectator_hud_source != nullptr) {
+                record_spectator_hud_capture(
+                    spectator_hud_source, spectator_hud_format);
+                spectator_hud_captured = g_spectator_hud_cache_valid;
+            }
             if (hud_composited) {
                 w3vr::minimal_xr_log::hud("COMPOSE_OK", "present=%llu scene=%llu image=%u",
                     current_present, hud_scene_pair_id, image_index);
@@ -63380,6 +64362,24 @@ void render_openxr_test_frame(
 
         if (retained_hud_runtime_audit_active()) {
             maybe_write_mode3_hud_audit(current_present);
+        }
+
+        if (command_list_recording && submitted && g_config.spectator_enabled) {
+            if (!spectator_hud_captured) {
+                g_spectator_hud_cache_valid = false;
+            }
+            if (!spectator_eye_captured) {
+                const uint32_t spec_eye = static_cast<uint32_t>(
+                    w3vr::spectator::clamp_spectator_eye(g_config.spectator_eye));
+                const XrRect2Di spec_rect = fullscreen_menu
+                    ? menu_image_rect
+                    : projection_views[spec_eye].subImage.imageRect;
+                const XrFovf* spec_fov = fullscreen_menu
+                    ? nullptr
+                    : &projection_views[spec_eye].fov;
+                record_spectator_eye_capture(
+                    swapchain, image_index, fullscreen_menu, spec_rect, spec_fov);
+            }
         }
 
         bool puredark_afw_bundle_submitted{};
@@ -63844,6 +64844,8 @@ HRESULT STDMETHODCALLTYPE hook_resize_buffers(
     log_line("ResizeBuffers requested=%ux%u effective=%ux%u buffers=%u format=%u",
         width, height, effective_width, effective_height, buffer_count,
         static_cast<unsigned>(format));
+    wait_for_spectator_gpu();
+    g_spectator_fullscreen_applied = false;
     return g_resize_buffers(
         swapchain, buffer_count, effective_width, effective_height, format, flags);
 }
@@ -64926,6 +65928,7 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* swapchain, UINT sync_inte
         : sync_interval;
     const int64_t flight_present_begin =
         w3vr::pipeline_flight::cpu_begin();
+    present_spectator_view(swapchain);
     const HRESULT present_result =
         g_present(swapchain, effective_sync_interval, flags);
     record_route_flight_present_end(present_result);
@@ -64983,6 +65986,7 @@ HRESULT STDMETHODCALLTYPE hook_present1(
 
     const int64_t flight_present_begin =
         w3vr::pipeline_flight::cpu_begin();
+    present_spectator_view(swapchain);
     const HRESULT result =
         g_present1(swapchain, sync_interval, flags, params);
     // Witcher normally presents through Present. If a runtime uses Present1

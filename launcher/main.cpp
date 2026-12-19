@@ -35,7 +35,7 @@ using w3vr::IntegrationMode;
 
 constexpr wchar_t kWindowClass[] = L"Witcher3VRLauncherWindow";
 constexpr int kClientWidth = 1180;
-constexpr int kClientHeight = 746;
+constexpr int kClientHeight = 822;
 constexpr DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
     WS_MINIMIZEBOX;
 
@@ -93,6 +93,11 @@ enum ControlId {
     IdRouteLogging,
     IdPerformanceLogging,
     IdRenderDoc,
+    IdSpectatorEnabled,
+    IdSpectatorFullscreen,
+    IdSpectatorEye,
+    IdSpectatorHud,
+    IdSpectatorFov,
     IdKofi,
     IdStatus,
     IdConfigureVr,
@@ -100,6 +105,10 @@ enum ControlId {
     IdRestoreDefaults,
     IdSave,
     IdSaveLaunch,
+    IdLoadingIcon,
+    IdLoadingTitle,
+    IdLoadingProgress,
+    IdLoadingQuip,
 };
 
 struct ControlLayout {
@@ -112,6 +121,10 @@ struct App {
     HWND tooltip{};
     HFONT font{};
     HFONT small_font{};
+    HFONT title_font{};
+    HICON loading_icon{};
+    bool launching{};
+    std::vector<HWND> loading_controls;
     w3vr::ConfigPaths paths;
     LauncherState loaded;
     // Advanced INI-only option. Keep the loaded value across launcher saves
@@ -120,6 +133,7 @@ struct App {
     // A recenter_key from the INI that is not one of the offered keys; kept
     // as an extra choice so a save does not replace it silently.
     std::string custom_recenter_key;
+    float custom_spectator_fov{-1.0f};
     // Detected from witcher3.exe; PDAFWPlugin.dll is optional (not shipped).
     w3vr::GameEdition edition{w3vr::GameEdition::Unknown};
     bool afw_plugin_present{};
@@ -138,6 +152,21 @@ bool Remastered() {
 constexpr std::array<const char*, 3> kRecenterKeys{"F9", "Space", "NumpadDivide"};
 constexpr std::array<const wchar_t*, 3> kRecenterKeyLabels{L"F9", L"Space", L"Numpad /"};
 
+constexpr std::array<float, 8> kSpectatorFovValues{
+    0.0f, 75.0f, 80.0f, 85.0f, 90.0f, 95.0f, 100.0f, 110.0f};
+constexpr std::array<const wchar_t*, 8> kSpectatorFovLabels{
+    L"Max (Cover)", L"75 deg", L"80 deg", L"85 deg",
+    L"90 deg", L"95 deg", L"100 deg", L"110 deg"};
+
+int SpectatorFovIndex(float fov) {
+    for (size_t i = 0; i < kSpectatorFovValues.size(); ++i) {
+        if (std::fabs(fov - kSpectatorFovValues[i]) < 0.25f) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 int RecenterKeyIndex(const std::string& value) {
     std::string lower = value;
     for (char& c : lower) {
@@ -155,6 +184,16 @@ int RecenterKeyIndex(const std::string& value) {
 
 HWND Item(int id) {
     return GetDlgItem(g_app.window, id);
+}
+
+void UpdateSpectatorControls() {
+    const BOOL enabled = SendMessageW(
+        Item(IdSpectatorEnabled), BM_GETCHECK, 0, 0) == BST_CHECKED
+        ? TRUE : FALSE;
+    EnableWindow(Item(IdSpectatorFullscreen), enabled);
+    EnableWindow(Item(IdSpectatorEye), enabled);
+    EnableWindow(Item(IdSpectatorHud), enabled);
+    EnableWindow(Item(IdSpectatorFov), enabled);
 }
 
 void ApplyFont(HWND control) {
@@ -656,6 +695,20 @@ bool CaptureState(LauncherState& state, std::wstring& error,
         Item(IdPerformanceLogging), BM_GETCHECK, 0, 0) == BST_CHECKED;
     state.renderdoc_enabled = SendMessageW(
         Item(IdRenderDoc), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_enabled = SendMessageW(
+        Item(IdSpectatorEnabled), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_fullscreen = SendMessageW(
+        Item(IdSpectatorFullscreen), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    state.spectator_eye = std::clamp(static_cast<int>(SendMessageW(
+        Item(IdSpectatorEye), CB_GETCURSEL, 0, 0)), 0, 1);
+    state.spectator_hud = std::clamp(static_cast<int>(SendMessageW(
+        Item(IdSpectatorHud), CB_GETCURSEL, 0, 0)), 0, 2);
+    const int fov_index = static_cast<int>(SendMessageW(
+        Item(IdSpectatorFov), CB_GETCURSEL, 0, 0));
+    state.spectator_fov =
+        fov_index >= 0 && fov_index < static_cast<int>(kSpectatorFovValues.size())
+        ? kSpectatorFovValues[static_cast<size_t>(fov_index)]
+        : (g_app.custom_spectator_fov >= 0.0f ? g_app.custom_spectator_fov : 90.0f);
     return true;
 }
 
@@ -778,30 +831,90 @@ HWND FindGameWindow(DWORD process_id) {
     return search.window;
 }
 
+void SetActionButtonsEnabled(bool enabled) {
+    const BOOL flag = enabled ? TRUE : FALSE;
+    EnableWindow(Item(IdSave), flag);
+    EnableWindow(Item(IdSaveLaunch), flag);
+    EnableWindow(Item(IdConfigureVr), flag);
+    EnableWindow(Item(IdRestoreDefaults), flag);
+    EnableWindow(Item(IdRestoreOriginal),
+        enabled && w3vr::HasOriginalSettingsBackup(g_app.paths) ? TRUE : FALSE);
+}
+
+bool IsLoadingControl(HWND hwnd) {
+    return std::find(g_app.loading_controls.begin(),
+        g_app.loading_controls.end(), hwnd) != g_app.loading_controls.end();
+}
+
+void ShowLoadingView() {
+    static constexpr std::array<const wchar_t*, 8> kWaitingQuips{
+        L"Medallion's humming... OpenXR session nearby.",
+        L"Wind's howling... calibrating stereo lenses.",
+        L"Toss a frame to your Witcher...",
+        L"Preparing Roach for stereo vision...",
+        L"Brewing Swallow potion and warming up the shaders...",
+        L"Place of Power - gotta be. Aligning eye cameras...",
+        L"How do you like that silver? Starting REDengine...",
+        L"Checking the notice board while the headset wakes up...",
+    };
+    g_app.launching = true;
+    SetActionButtonsEnabled(false);
+    const size_t idx = static_cast<size_t>(
+        (GetTickCount64() ^ static_cast<ULONGLONG>(GetCurrentProcessId())) %
+        kWaitingQuips.size());
+    SetWindowTextW(Item(IdLoadingQuip), kWaitingQuips[idx]);
+    for (const auto& control : g_app.controls) {
+        ShowWindow(control.window,
+            IsLoadingControl(control.window) ? SW_SHOW : SW_HIDE);
+    }
+    SendMessageW(Item(IdLoadingProgress), PBM_SETMARQUEE, TRUE, 30);
+    RedrawWindow(g_app.window, nullptr, nullptr,
+        RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void HideLoadingView() {
+    g_app.launching = false;
+    SendMessageW(Item(IdLoadingProgress), PBM_SETMARQUEE, FALSE, 0);
+    for (const auto& control : g_app.controls) {
+        ShowWindow(control.window,
+            IsLoadingControl(control.window) ? SW_HIDE : SW_SHOW);
+    }
+    SetActionButtonsEnabled(true);
+    RedrawWindow(g_app.window, nullptr, nullptr,
+        RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
 void FocusLaunchedGame(HANDLE process, DWORD process_id) {
     // The launcher owns foreground activation at this point, so explicitly
     // grant the child permission before its window exists. Steam/VR overlays
     // can otherwise leave the new Witcher window behind another application.
     AllowSetForegroundWindow(process_id);
-    WaitForInputIdle(process, 15000);
 
     constexpr ULONGLONG kWindowWaitMilliseconds = 45000;
     const ULONGLONG deadline = GetTickCount64() + kWindowWaitMilliseconds;
     while (GetTickCount64() < deadline &&
         WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
         HWND window = FindGameWindow(process_id);
-        if (window == nullptr) {
-            Sleep(100);
-            continue;
+        if (window != nullptr) {
+            if (IsIconic(window)) {
+                ShowWindowAsync(window, SW_RESTORE);
+            }
+            BringWindowToTop(window);
+            SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            SetForegroundWindow(window);
+            return;
         }
-        if (IsIconic(window)) {
-            ShowWindowAsync(window, SW_RESTORE);
+        MsgWaitForMultipleObjects(1, &process, FALSE, 50, QS_ALLINPUT);
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                return;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
         }
-        BringWindowToTop(window);
-        SetWindowPos(window, HWND_TOP, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        SetForegroundWindow(window);
-        return;
     }
 }
 
@@ -878,7 +991,51 @@ void ConfigureRemasteredSettingsForVr() {
             MB_OK | MB_ICONWARNING);
         return;
     }
-    if (!w3vr::ConfigureRemasteredGameSettingsForVr(g_app.paths, error) ||
+    // Three presets as command links; each writes complete game quality
+    // levels, so nothing of the previous graphics settings carries over.
+    enum : int { kPresetMedium = 101, kPresetHigh, kPresetUltra };
+    const TASKDIALOG_BUTTON buttons[] = {
+        {kPresetHigh, L"VR High (recommended)\n"
+            L"Tested VR baseline: High textures, shadows, detail, water, "
+            L"foliage and NPC count; Medium grass density; High GTAO."},
+        {kPresetMedium, L"VR Medium\n"
+            L"Every quality option on Medium, for GPUs that do not reach the "
+            L"headset's frame rate with VR High."},
+        {kPresetUltra, L"VR Ultra (experimental)\n"
+            L"Every quality option on the game's Ultra level. Not tested in the "
+            L"headset yet; needs a very fast GPU."},
+    };
+    TASKDIALOGCONFIG dialog{sizeof(dialog)};
+    dialog.hwndParent = g_app.window;
+    dialog.hInstance = GetModuleHandleW(nullptr);
+    dialog.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION |
+        TDF_SIZE_TO_CONTENT;
+    dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    dialog.pszWindowTitle = L"Configure Settings for VR (5.x)";
+    dialog.pszMainIcon = TD_INFORMATION_ICON;
+    dialog.pszMainInstruction = L"Choose a VR graphics preset";
+    dialog.pszContent =
+        L"Every preset sets the complete graphics quality levels, so the game "
+        L"menu shows them as normal levels. It also applies the VR settings: "
+        L"ray tracing, frame generation, HDR, bloom, motion blur, depth of "
+        L"field and screen-space reflections off, borderless fullscreen, "
+        L"larger subtitles. Restore Original Settings undoes everything.";
+    dialog.pButtons = buttons;
+    dialog.cButtons = static_cast<UINT>(std::size(buttons));
+    dialog.nDefaultButton = kPresetHigh;
+    int choice{};
+    if (FAILED(TaskDialogIndirect(&dialog, &choice, nullptr, nullptr)) ||
+        (choice != kPresetMedium && choice != kPresetHigh &&
+         choice != kPresetUltra)) {
+        SetStatus(L"Settings unchanged.");
+        return;
+    }
+    const w3vr::RemasteredVrPreset preset = choice == kPresetMedium
+        ? w3vr::RemasteredVrPreset::Medium
+        : choice == kPresetUltra
+        ? w3vr::RemasteredVrPreset::Ultra
+        : w3vr::RemasteredVrPreset::High;
+    if (!w3vr::ConfigureRemasteredGameSettingsForVr(g_app.paths, error, preset) ||
         !w3vr::SaveConfiguration(g_app.paths, state, error)) {
         MessageBoxW(g_app.window, error.c_str(), L"Configuration failed",
             MB_OK | MB_ICONERROR);
@@ -886,17 +1043,22 @@ void ConfigureRemasteredSettingsForVr() {
     }
     g_app.loaded = state;
     EnableWindow(Item(IdRestoreOriginal), TRUE);
+    const std::wstring preset_label =
+        preset == w3vr::RemasteredVrPreset::Medium ? L"VR Medium"
+        : preset == w3vr::RemasteredVrPreset::Ultra ? L"VR Ultra"
+        : L"VR High";
     SetStatus(auto_unavailable
-        ? L"Remastered VR settings applied. Headset not reachable: the AUTO "
-          L"resolution is read on Save & Launch with the headset connected."
+        ? (L"Remastered VR settings (" + preset_label +
+           L") applied. Headset not reachable: the AUTO resolution is read on "
+           L"Save & Launch with the headset connected.")
         : state.dlss_per_eye
-        ? L"Remastered VR settings applied (DLSS per eye; ray tracing, light "
-          L"shafts, frame generation and HDR off). Press Save & Launch to play."
+        ? (L"Remastered VR settings (" + preset_label +
+           L", DLSS per eye) applied. Press Save & Launch to play.")
         : state.fsr_per_eye
-        ? L"Remastered VR settings applied (FSR per eye; ray tracing, light "
-          L"shafts, frame generation and HDR off). Press Save & Launch to play."
-        : L"Remastered VR settings applied (FXAA; ray tracing, light shafts, "
-          L"frame generation and HDR off). Press Save & Launch to play.");
+        ? (L"Remastered VR settings (" + preset_label +
+           L", FSR per eye) applied. Press Save & Launch to play.")
+        : (L"Remastered VR settings (" + preset_label +
+           L", FXAA) applied. Press Save & Launch to play."));
 }
 
 void ConfigureSettingsForVr() {
@@ -1123,6 +1285,17 @@ void RestoreLauncherDefaults() {
         defaults.performance_logging ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdRenderDoc), BM_SETCHECK,
         defaults.renderdoc_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEnabled), BM_SETCHECK,
+        defaults.spectator_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorFullscreen), BM_SETCHECK,
+        defaults.spectator_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEye), CB_SETCURSEL,
+        std::clamp(defaults.spectator_eye, 0, 1), 0);
+    SendMessageW(Item(IdSpectatorHud), CB_SETCURSEL,
+        std::clamp(defaults.spectator_hud, 0, 2), 0);
+    SendMessageW(Item(IdSpectatorFov), CB_SETCURSEL,
+        std::max(0, SpectatorFovIndex(defaults.spectator_fov)), 0);
+    UpdateSpectatorControls();
     UpdateModeControls();
     UpdateOfxrControls();
     UpdateFirstPersonControls();
@@ -1227,7 +1400,10 @@ void Save(bool launch) {
             std::to_wstring(state.height) + L".")
         : L"Settings saved. Backups use the .w3vr.bak suffix.");
     if (launch) {
+        if (g_app.launching) return;
+        ShowLoadingView();
         if (!LaunchGame(state.frame_generation_backend, error)) {
+            HideLoadingView();
             MessageBoxW(g_app.window, error.c_str(), L"Launch failed",
                 MB_OK | MB_ICONERROR);
             return;
@@ -1258,6 +1434,20 @@ void PopulateControls() {
     ComboAdd(remaster_aa, L"FXAA (5.x)");
     ComboAdd(remaster_aa, L"FSR per eye (5.x)");
     ComboAdd(remaster_aa, L"DLSS per eye (5.x)");
+
+    HWND spectator_eye = Item(IdSpectatorEye);
+    ComboAdd(spectator_eye, L"Left");
+    ComboAdd(spectator_eye, L"Right");
+
+    HWND spectator_hud = Item(IdSpectatorHud);
+    ComboAdd(spectator_hud, L"Off (Clean)");
+    ComboAdd(spectator_hud, L"Fixed 2D HUD");
+    ComboAdd(spectator_hud, L"VR HUD");
+
+    HWND spectator_fov = Item(IdSpectatorFov);
+    for (const wchar_t* label : kSpectatorFovLabels) {
+        ComboAdd(spectator_fov, label);
+    }
 
     HWND quality = Item(IdDlssQuality);
     ComboAdd(quality, L"DLAA");
@@ -1413,6 +1603,25 @@ void PopulateControls() {
         loaded.state.performance_logging ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdRenderDoc), BM_SETCHECK,
         loaded.state.renderdoc_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEnabled), BM_SETCHECK,
+        loaded.state.spectator_enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorFullscreen), BM_SETCHECK,
+        loaded.state.spectator_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(Item(IdSpectatorEye), CB_SETCURSEL,
+        std::clamp(loaded.state.spectator_eye, 0, 1), 0);
+    SendMessageW(Item(IdSpectatorHud), CB_SETCURSEL,
+        std::clamp(loaded.state.spectator_hud, 0, 2), 0);
+    int fov_index = SpectatorFovIndex(loaded.state.spectator_fov);
+    if (fov_index < 0) {
+        g_app.custom_spectator_fov = loaded.state.spectator_fov;
+        const std::wstring label =
+            std::to_wstring(static_cast<int>(std::lround(loaded.state.spectator_fov))) +
+            L" deg (INI)";
+        ComboAdd(spectator_fov, label.c_str());
+        fov_index = static_cast<int>(kSpectatorFovValues.size());
+    }
+    SendMessageW(spectator_fov, CB_SETCURSEL, fov_index, 0);
+    UpdateSpectatorControls();
     UpdateModeControls();
     UpdateOfxrControls();
     UpdateFirstPersonControls();
@@ -1738,28 +1947,86 @@ void CreateInterface(HWND window) {
         L"Ctrl+F6  AFW visual debug", 925, 600, 217, 20),
         L"Toggle the PureDark AFW visual diagnostic without consuming an unmodified F6 press.");
 
-    AddTooltip(AddLabel(L"", 20, 636, 1140, 22, IdStatus, SS_LEFT),
+    AddTooltip(AddControl(L"BUTTON", L"Desktop Spectator View", BS_GROUPBOX,
+        20, 632, 1140, 68),
+        L"Undistorted single-eye desktop monitor mirror while VR is active (negligible GPU cost).");
+    AddTooltip(AddControl(L"BUTTON", L"Enable Spectator View",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 38, 660, 180, 24, IdSpectatorEnabled),
+        L"Shows one stable, undistorted eye on the desktop monitor instead of alternating stretched VR eyes.");
+    AddTooltip(AddControl(L"BUTTON", L"Fullscreen",
+        BS_AUTOCHECKBOX | WS_TABSTOP, 232, 660, 100, 24, IdSpectatorFullscreen),
+        L"Expands the game window to borderless fullscreen on its current monitor when VR starts.");
+    AddTooltips(
+        L"Eye mirrored to the desktop monitor (Right is recommended for aiming/camera framing).",
+        {AddLabel(L"Eye", 352, 662, 34, 22),
+         AddCombo(390, 656, 95, IdSpectatorEye)});
+    AddTooltips(
+        L"Off (Clean): HUD-free desktop view. Fixed 2D HUD: unrotated, unclipped HUD and subtitles on the monitor (default). VR HUD: mirrors the headset HUD as-is.",
+        {AddLabel(L"HUD", 510, 662, 38, 22),
+         AddCombo(552, 656, 155, IdSpectatorHud)});
+    AddTooltips(
+        L"Target horizontal FOV on the desktop monitor (90 deg matches flat-screen play; Max uses the widest undistorted cover crop).",
+        {AddLabel(L"Desktop FOV", 734, 662, 92, 22),
+         AddCombo(830, 656, 130, IdSpectatorFov)});
+
+    AddTooltip(AddLabel(L"", 20, 712, 1140, 22, IdStatus, SS_LEFT),
         L"Shows validation results, saved changes, and launch status.");
     AddTooltip(AddControl(L"BUTTON", L"Configure Settings for VR",
-        BS_PUSHBUTTON | WS_TABSTOP, 20, 664, 220, 36, IdConfigureVr),
+        BS_PUSHBUTTON | WS_TABSTOP, 20, 740, 220, 36, IdConfigureVr),
         L"Installs the complete recommended VR graphics baseline, then reapplies the selected render mode and resolution.");
     AddTooltip(AddControl(L"BUTTON", L"Restore Original Settings",
-        BS_PUSHBUTTON | WS_TABSTOP, 252, 664, 220, 36, IdRestoreOriginal),
+        BS_PUSHBUTTON | WS_TABSTOP, 252, 740, 220, 36, IdRestoreOriginal),
         L"Restores the original dx12user.settings backup created by Configure Settings for VR.");
     AddTooltip(AddControl(L"BUTTON", L"Restore Defaults",
-        BS_PUSHBUTTON | WS_TABSTOP, 484, 664, 216, 36, IdRestoreDefaults),
+        BS_PUSHBUTTON | WS_TABSTOP, 484, 740, 216, 36, IdRestoreDefaults),
         L"Loads Witcher 3 VR launcher defaults into the controls. Press Save to apply them.");
     AddTooltip(AddControl(L"BUTTON", L"Save Only",
-        BS_PUSHBUTTON | WS_TABSTOP, 862, 664, 130, 36, IdSave),
+        BS_PUSHBUTTON | WS_TABSTOP, 862, 740, 130, 36, IdSave),
         L"Writes the selected launcher, renderer, and game settings without starting the game.");
     AddTooltip(AddControl(L"BUTTON", L"Save && Launch",
-        BS_DEFPUSHBUTTON | WS_TABSTOP, 1002, 664, 158, 36, IdSaveLaunch),
+        BS_DEFPUSHBUTTON | WS_TABSTOP, 1002, 740, 158, 36, IdSaveLaunch),
         L"Writes all settings, enforces render-mode compatibility, and starts The Witcher 3. If selected, OFXR Bridge is enabled only for this child process.");
 
     HWND kofi = AddControl(WC_LINK,
         L"If you're enjoying the mod, consider <a href=\"https://ko-fi.com/tig3rmast3r\">supporting it on Ko-fi</a>.",
-        WS_TABSTOP, 20, 712, 1140, 22, IdKofi);
+        WS_TABSTOP, 20, 788, 1140, 22, IdKofi);
     ApplySmallFont(kofi);
+
+    // Hidden loading view shown while Save & Launch starts witcher3.exe.
+    NONCLIENTMETRICSW title_metrics{sizeof(title_metrics)};
+    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(title_metrics),
+            &title_metrics, 0)) {
+        title_metrics.lfMessageFont.lfHeight =
+            MulDiv(title_metrics.lfMessageFont.lfHeight, 18, 10);
+        title_metrics.lfMessageFont.lfWeight = FW_SEMIBOLD;
+        g_app.title_font = CreateFontIndirectW(&title_metrics.lfMessageFont);
+    }
+    g_app.loading_icon = static_cast<HICON>(LoadImageW(
+        GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LAUNCHER),
+        IMAGE_ICON, 128, 128, LR_DEFAULTCOLOR));
+    HWND loading_icon = AddControl(L"STATIC", L"",
+        SS_ICON | SS_CENTERIMAGE, (kClientWidth - 128) / 2, 230, 128, 128,
+        IdLoadingIcon);
+    if (g_app.loading_icon != nullptr) {
+        SendMessageW(loading_icon, STM_SETICON,
+            reinterpret_cast<WPARAM>(g_app.loading_icon), 0);
+    }
+    HWND loading_title = AddLabel(L"Launching The Witcher 3 VR...",
+        140, 384, kClientWidth - 280, 36, IdLoadingTitle, SS_CENTER);
+    if (g_app.title_font != nullptr) {
+        SendMessageW(loading_title, WM_SETFONT,
+            reinterpret_cast<WPARAM>(g_app.title_font), TRUE);
+    }
+    HWND loading_progress = AddControl(PROGRESS_CLASSW, L"",
+        PBS_MARQUEE, (kClientWidth - 420) / 2, 434, 420, 20,
+        IdLoadingProgress);
+    HWND loading_quip = AddLabel(L"",
+        140, 474, kClientWidth - 280, 28, IdLoadingQuip, SS_CENTER);
+    g_app.loading_controls = {
+        loading_icon, loading_title, loading_progress, loading_quip};
+    for (HWND ctrl : g_app.loading_controls) {
+        ShowWindow(ctrl, SW_HIDE);
+    }
 
     PopulateControls();
     LayoutInterface();
@@ -1803,6 +2070,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         if (id == IdResolutionAuto && notification == BN_CLICKED) {
             UpdateResolutionControls();
         }
+        if (id == IdSpectatorEnabled && notification == BN_CLICKED) {
+            UpdateSpectatorControls();
+        }
         if (id == IdSave && notification == BN_CLICKED) Save(false);
         if (id == IdSaveLaunch && notification == BN_CLICKED) Save(true);
         if (id == IdConfigureVr && notification == BN_CLICKED) ConfigureSettingsForVr();
@@ -1836,6 +2106,8 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         }
         if (g_app.font) DeleteObject(g_app.font);
         if (g_app.small_font) DeleteObject(g_app.small_font);
+        if (g_app.title_font) DeleteObject(g_app.title_font);
+        if (g_app.loading_icon) DestroyIcon(g_app.loading_icon);
         PostQuitMessage(0);
         return 0;
     default:
@@ -1848,7 +2120,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     INITCOMMONCONTROLSEX controls{sizeof(controls),
-        ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_LINK_CLASS};
+        ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_LINK_CLASS};
     InitCommonControlsEx(&controls);
     g_app.paths = w3vr::DiscoverPaths();
     g_app.edition = w3vr::DetectGameEdition(g_app.paths.game_executable);

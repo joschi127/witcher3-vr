@@ -119,6 +119,7 @@ REMASTER_VR_SETTINGS = (
     ('Viewport', 'AMDAntiLag', '0'),
     ('Viewport', 'ReflexMode', '0'),
     ('Viewport', 'VSync', 'false'),
+    ('Viewport', 'FullScreenMode', '1'),
     ('Engine', 'LimitFPS', '0'),
     ('Visuals', 'HdrEnabled', 'false'),
     ('Rendering', 'ShouldDetectEditorGraphicsPreset', 'false'),
@@ -128,9 +129,177 @@ REMASTER_VR_SETTINGS = (
     ('PostProcess', 'AllowLensEffects', 'false'),
     ('PostProcess', 'AllowVignette', 'false'),
     ('PostProcess', 'AllowChromaticAberration', 'false'),
+    ('PostProcess', 'AllowBloom', 'false'),
+    ('PostProcess', 'SharpenStrength', '1'),
     ('Rendering', 'SSREnabled', 'false'),
     ('Rendering', 'HairWorksLevel', '0'),
+    ('Hud', 'SubtitleScale', '10'),
+    ('Hud', 'DialogChoiceScale', '10'),
+    ('Hud', 'OnelinerScale', '10'),
+    ('PostProcess', 'SSAOEnabled', '3'),
+    ('Rendering/Shadows', 'ScreenShadows', 'true'),
 )
+# Graphics quality presets (kPresetMedium/High/Ultra in launcher/config.cpp; the contract test keeps them equal).
+# Each preset writes every key of one game option level from graphics.xml (identical on 5.01 and 5.02), so the
+# game menu shows that level instead of "Custom". 'high' is the tested VR baseline, 'ultra' is untested in VR.
+REMASTER_VR_PRESETS = {
+    # VR Medium
+    'medium': (
+        # Textures: Medium
+        ('TextureStreaming', 'MaxResidentMipMap', '6'),
+        ('Rendering', 'MaxTextureSize', '2048'),
+        ('Rendering', 'MaxAtlasTextureSize', '2048'),
+        ('Rendering', 'TextureDownscale', '1'),
+        ('Rendering', 'DetailTextureDownscale', '1'),
+        ('Rendering', 'AtlasTextureDownscale', '1'),
+        ('Rendering', 'TextureMemoryBudget', '600'),
+        ('Rendering', 'TextureMemoryGUIBudget', '80'),
+        ('Rendering', 'TextureTimeBudget', '10'),
+        ('Rendering', 'TextureInFlightBudget', '500'),
+        ('Rendering', 'MaxTextureAnizotropy', '4'),
+        ('Rendering', 'TextureMipBias', '0'),
+        ('Streaming/Textures', 'CinematicModeMipBias', '1'),
+        # Level of detail: Medium
+        ('LevelOfDetail', 'DecalsHideDistance', '30'),
+        ('Rendering', 'MeshLODDistanceScale', '1'),
+        ('Rendering', 'MeshRenderingDistanceScale', '1.5'),
+        # Water: Medium
+        ('Rendering', 'GlobalOceanTesselationFactor', '16'),
+        ('Rendering', 'UseDynamicWaterSimulation', 'false'),
+        # Terrain: Medium
+        ('Rendering', 'TerrainErrorMetricMultiplier', '20'),
+        ('Rendering', 'TerrainScreenSpaceErrorThreshold', '3.0'),
+        ('Rendering', 'TerrainScreenSpaceErrorThresholdFar', '7.0'),
+        # Shadows: Medium
+        ('Rendering', 'CascadeShadowFadeTreshold', '1.5'),
+        ('Rendering', 'CascadeShadowDistanceScale0', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale1', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale2', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale3', '1.0'),
+        ('Rendering', 'CascadeShadowQuality', '0'),
+        ('Rendering', 'CascadeShadowmapSize', '1024'),
+        ('Rendering', 'MaxCascadeCount', '4'),
+        ('Rendering', 'MaxTerrainShadowAtlasCount', '3'),
+        ('Rendering', 'MaxCubeShadowSize', '512'),
+        ('Rendering', 'MaxSpotShadowSize', '512'),
+        # Grass density: Medium
+        ('Rendering', 'GrassDensity', '2400.0'),
+        # Foliage visibility: Medium
+        ('Foliage', 'MaxVisibilityDepth', '8'),
+        ('Rendering/SpeedTree', 'FoliageDistanceScale', '1.2'),
+        ('Rendering/SpeedTree', 'GrassDistanceScale', '1.5'),
+        ('Rendering/SpeedTree', 'GrassRingSize', '3145728'),
+        ('Rendering/SpeedTree', 'FoliageShadowDistanceScale', '12.0'),
+        # Number of NPCs: Medium
+        ('Gameplay/EntityPool', 'SpawnedLimit', '100'),
+        # GTAO quality: Medium
+        ('PostProcess', 'GTAOQuality', '1'),
+    ),
+    # VR High
+    'high': (
+        # Textures: High
+        ('TextureStreaming', 'MaxResidentMipMap', '6'),
+        ('Rendering', 'MaxTextureSize', '2048'),
+        ('Rendering', 'MaxAtlasTextureSize', '2048'),
+        ('Rendering', 'TextureDownscale', '0'),
+        ('Rendering', 'DetailTextureDownscale', '0'),
+        ('Rendering', 'AtlasTextureDownscale', '0'),
+        ('Rendering', 'TextureMemoryBudget', '800'),
+        ('Rendering', 'TextureMemoryGUIBudget', '80'),
+        ('Rendering', 'TextureTimeBudget', '10'),
+        ('Rendering', 'TextureInFlightBudget', '500'),
+        ('Rendering', 'MaxTextureAnizotropy', '8'),
+        ('Rendering', 'TextureMipBias', '-0.4'),
+        ('Streaming/Textures', 'CinematicModeMipBias', '1'),
+        # Level of detail: High
+        ('LevelOfDetail', 'DecalsHideDistance', '40'),
+        ('Rendering', 'MeshLODDistanceScale', '1.2'),
+        ('Rendering', 'MeshRenderingDistanceScale', '1.5'),
+        # Water: High
+        ('Rendering', 'GlobalOceanTesselationFactor', '32'),
+        ('Rendering', 'UseDynamicWaterSimulation', 'true'),
+        # Terrain: High
+        ('Rendering', 'TerrainErrorMetricMultiplier', '10'),
+        ('Rendering', 'TerrainScreenSpaceErrorThreshold', '2.0'),
+        ('Rendering', 'TerrainScreenSpaceErrorThresholdFar', '5.0'),
+        # Shadows: High
+        ('Rendering', 'CascadeShadowFadeTreshold', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale0', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale1', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale2', '1.2'),
+        ('Rendering', 'CascadeShadowDistanceScale3', '1.2'),
+        ('Rendering', 'CascadeShadowQuality', '1'),
+        ('Rendering', 'CascadeShadowmapSize', '2048'),
+        ('Rendering', 'MaxCascadeCount', '4'),
+        ('Rendering', 'MaxTerrainShadowAtlasCount', '4'),
+        ('Rendering', 'MaxCubeShadowSize', '512'),
+        ('Rendering', 'MaxSpotShadowSize', '512'),
+        # Grass density: Medium
+        ('Rendering', 'GrassDensity', '2400.0'),
+        # Foliage visibility: High
+        ('Foliage', 'MaxVisibilityDepth', '12'),
+        ('Rendering/SpeedTree', 'FoliageDistanceScale', '1.5'),
+        ('Rendering/SpeedTree', 'GrassDistanceScale', '2'),
+        ('Rendering/SpeedTree', 'GrassRingSize', '6291456'),
+        ('Rendering/SpeedTree', 'FoliageShadowDistanceScale', '16.0'),
+        # Number of NPCs: High
+        ('Gameplay/EntityPool', 'SpawnedLimit', '130'),
+        # GTAO quality: High
+        ('PostProcess', 'GTAOQuality', '2'),
+    ),
+    # VR Ultra
+    'ultra': (
+        # Textures: Ultra
+        ('TextureStreaming', 'MaxResidentMipMap', '6'),
+        ('Rendering', 'MaxTextureSize', '4096'),
+        ('Rendering', 'MaxAtlasTextureSize', '4096'),
+        ('Rendering', 'TextureDownscale', '0'),
+        ('Rendering', 'DetailTextureDownscale', '0'),
+        ('Rendering', 'AtlasTextureDownscale', '0'),
+        ('Rendering', 'TextureMemoryBudget', '1200'),
+        ('Rendering', 'TextureMemoryGUIBudget', '80'),
+        ('Rendering', 'TextureTimeBudget', '10'),
+        ('Rendering', 'TextureInFlightBudget', '500'),
+        ('Rendering', 'MaxTextureAnizotropy', '16'),
+        ('Rendering', 'TextureMipBias', '-1.0'),
+        ('Streaming/Textures', 'CinematicModeMipBias', '1'),
+        # Level of detail: Ultra
+        ('LevelOfDetail', 'DecalsHideDistance', '80'),
+        ('Rendering', 'MeshLODDistanceScale', '1.3'),
+        ('Rendering', 'MeshRenderingDistanceScale', '1.5'),
+        # Water: Ultra
+        ('Rendering', 'GlobalOceanTesselationFactor', '48'),
+        ('Rendering', 'UseDynamicWaterSimulation', 'true'),
+        # Terrain: Ultra
+        ('Rendering', 'TerrainErrorMetricMultiplier', '6'),
+        ('Rendering', 'TerrainScreenSpaceErrorThreshold', '1.6'),
+        ('Rendering', 'TerrainScreenSpaceErrorThresholdFar', '3.5'),
+        # Shadows: Ultra
+        ('Rendering', 'CascadeShadowFadeTreshold', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale0', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale1', '1.0'),
+        ('Rendering', 'CascadeShadowDistanceScale2', '1.5'),
+        ('Rendering', 'CascadeShadowDistanceScale3', '1.5'),
+        ('Rendering', 'CascadeShadowQuality', '1'),
+        ('Rendering', 'CascadeShadowmapSize', '3072'),
+        ('Rendering', 'MaxCascadeCount', '4'),
+        ('Rendering', 'MaxTerrainShadowAtlasCount', '4'),
+        ('Rendering', 'MaxCubeShadowSize', '512'),
+        ('Rendering', 'MaxSpotShadowSize', '512'),
+        # Grass density: Ultra
+        ('Rendering', 'GrassDensity', '4750.0'),
+        # Foliage visibility: Ultra
+        ('Foliage', 'MaxVisibilityDepth', '24'),
+        ('Rendering/SpeedTree', 'FoliageDistanceScale', '1.8'),
+        ('Rendering/SpeedTree', 'GrassDistanceScale', '2.5'),
+        ('Rendering/SpeedTree', 'GrassRingSize', '8388608'),
+        ('Rendering/SpeedTree', 'FoliageShadowDistanceScale', '48.0'),
+        # Number of NPCs: Ultra
+        ('Gameplay/EntityPool', 'SpawnedLimit', '150'),
+        # GTAO quality: Ultra
+        ('PostProcess', 'GTAOQuality', '3'),
+    ),
+}
 DLSS_QUALITY_NAMES = {0: 'DLAA', 1: 'Quality', 2: 'Balanced', 3: 'Performance', 4: 'Ultra Performance'}
 # Remastered 5.01: the game runs DLSS itself (Streamline 2; the mod gives each eye its own DLSS history) and has
 # no TAAU. "none" uses FXAA. "fsr" is the game's FSR (FSR 4 on RDNA4, the older FSR elsewhere, any GPU); in Stereo
@@ -981,10 +1150,15 @@ def cmd_configure(args):
     if remaster:
         # 5.01 DLSSQuality: 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance, 5 DLAA (0 = Auto).
         doc.set('PostProcess', 'DLSSQuality', str(5 if quality == 0 else max(1, min(4, quality))))
-        # Frame generation, Reflex and Ray Reconstruction off: the mod presents its own eye pairs. Sharpening
-        # off: it adds shimmer after the stream's resampling.
+        # Frame generation, Reflex and Ray Reconstruction off: the mod presents its own eye pairs. 5.01 sharpening
+        # (SharpenAmount) off; 5.02 sharpening (SharpenStrength) Low, as in every game preset.
         for section, key, value in REMASTER_VR_SETTINGS:
             doc.set(section, key, value)
+        graphics_preset = getattr(args, 'graphics_preset', 'high')
+        if graphics_preset != 'keep':
+            for section, key, value in REMASTER_VR_PRESETS[graphics_preset]:
+                doc.set(section, key, value)
+            print('  graphics   VR %s preset' % graphics_preset.capitalize())
         doc.set('Rendering', 'AllowDLSSG', 'false')
         doc.set('Rendering', 'AllowReflex', 'false')
         doc.set('Rendering', 'AllowDLSSRR', 'false')
@@ -1712,6 +1886,9 @@ def cmd_setup(args):
             q = {'5': '0', '1': '1', '2': '2', '3': '3', '4': '4'}.get(current.get('PostProcess', 'DLSSQuality'))
             if q:
                 conf += ['--dlss-quality', q]
+        if keep_res:
+            # Updating: keep the graphics quality the player picked.
+            conf += ['--graphics-preset', 'keep']
         conf_args = build_parser().parse_args(conf)
         conf_args.from_setup = True
         cmd_configure(conf_args)
@@ -1803,6 +1980,9 @@ def build_parser():
                          'instead of per-eye frusta')
     sp.add_argument('--diagnostics', action='store_true', help='enable the mod log (costs performance)')
     sp.add_argument('--reset-settings', action='store_true', help='re-apply the VR graphics template to dx12user.settings')
+    sp.add_argument('--graphics-preset', choices=['medium', 'high', 'ultra', 'keep'], default='high',
+                    help='5.x: graphics quality levels to write: high = tested VR baseline (default), medium = for '
+                         'slower GPUs, ultra = the game\'s Ultra level (untested in VR), keep = leave them as they are')
     sp.add_argument('--force', action='store_true', help='configure even if witcher3.exe is an unknown build')
     sp.add_argument('--dry-run', action='store_true')
     sp = sub.add_parser('launch-options')
