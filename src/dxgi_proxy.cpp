@@ -56729,6 +56729,7 @@ float4 ps_hud(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
             if (serialized != nullptr) serialized->Release();
             vs->Release();
             ps->Release();
+            ps_hud->Release();
             return false;
         }
         if (errors != nullptr) errors->Release();
@@ -56818,7 +56819,10 @@ void record_spectator_eye_capture(
         g_spectator_eye_cache_height != height ||
         g_spectator_eye_cache_source_format != src_desc.Format) {
         if (g_spectator_eye_cache != nullptr) {
-            wait_for_spectator_gpu();
+            // The cache is written on the XR command list and read by the
+            // desktop blit; both run on the game queue, so drain the whole
+            // queue (not only the last blit) before releasing it.
+            wait_for_xr_gpu();
             g_spectator_eye_cache->Release();
             g_spectator_eye_cache = nullptr;
             g_spectator_eye_cache_valid = false;
@@ -56925,7 +56929,10 @@ void record_spectator_flat_source_capture(
         g_spectator_eye_cache_height != height ||
         g_spectator_eye_cache_source_format != src_desc.Format) {
         if (g_spectator_eye_cache != nullptr) {
-            wait_for_spectator_gpu();
+            // The cache is written on the XR command list and read by the
+            // desktop blit; both run on the game queue, so drain the whole
+            // queue (not only the last blit) before releasing it.
+            wait_for_xr_gpu();
             g_spectator_eye_cache->Release();
             g_spectator_eye_cache = nullptr;
             g_spectator_eye_cache_valid = false;
@@ -57020,7 +57027,8 @@ void record_spectator_hud_capture(
         g_spectator_hud_cache_height != height ||
         g_spectator_hud_cache_source_format != effective_fmt) {
         if (g_spectator_hud_cache != nullptr) {
-            wait_for_spectator_gpu();
+            // See the eye cache: drain the game queue before releasing.
+            wait_for_xr_gpu();
             g_spectator_hud_cache->Release();
             g_spectator_hud_cache = nullptr;
             g_spectator_hud_cache_valid = false;
@@ -57172,7 +57180,14 @@ void present_spectator_view(IDXGISwapChain* swapchain) {
     if (wait_val != 0 && g_spectator_fence->GetCompletedValue() < wait_val) {
         if (g_spectator_fence_event != nullptr) {
             g_spectator_fence->SetEventOnCompletion(wait_val, g_spectator_fence_event);
-            WaitForSingleObject(g_spectator_fence_event, 2000);
+            if (WaitForSingleObject(g_spectator_fence_event, 2000) != WAIT_OBJECT_0) {
+                // With three allocators this should never block; skip the
+                // frame instead of resetting an allocator still in use.
+                log_line("Spectator view allocator wait timed out value=%llu",
+                    static_cast<unsigned long long>(wait_val));
+                backbuffer->Release();
+                return;
+            }
         }
     }
     auto* allocator = g_spectator_allocators[g_spectator_allocator_index];
