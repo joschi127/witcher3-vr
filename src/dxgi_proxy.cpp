@@ -596,7 +596,7 @@ struct Config {
     float cinema_scale{0.7f};
     float cinema_aspect_ratio{5.0f / 4.0f};
     bool cinema_full_vr{false};
-    // [FEATURE:CINEMA-TRANSITION-FADE 1/3] [openxr] cinema_transition_hold_ms
+    // [FEATURE:CINEMA-TRANSITION-FADE 1/5] [openxr] cinema_transition_hold_ms
     // and cinema_transition_fade_ms: black hold and fade-in when the view
     // switches between the 3D Cinema panel and the normal VR view (both 0 =
     // off).
@@ -56456,9 +56456,10 @@ UINT g_spectator_eye_cache_width{};
 UINT g_spectator_eye_cache_height{};
 DXGI_FORMAT g_spectator_eye_cache_source_format{DXGI_FORMAT_UNKNOWN};
 bool g_spectator_eye_cache_valid{};
-// [FEATURE:CINEMA-TRANSITION-FADE] Current cinema transition black (0..1000),
+// [FEATURE:CINEMA-TRANSITION-FADE 3/5] Current cinema transition black (0..1000),
 // written by the XR frame, read by the desktop spectator blit.
 std::atomic<uint32_t> g_cinema_transition_black_x1000{};
+std::atomic<uint64_t> g_cinema_transition_black_present{UINT64_MAX};
 w3vr::spectator::SourceSubRect g_spectator_eye_subrect{};
 w3vr::spectator::EyeFovTangents g_spectator_eye_fov{};
 bool g_spectator_eye_is_menu{};
@@ -57268,9 +57269,18 @@ void present_spectator_view(IDXGISwapChain* swapchain) {
             0, g_spectator_srv_heap->GetGPUDescriptorHandleForHeapStart());
     }
 
-    // [FEATURE:CINEMA-TRANSITION-FADE] The monitor fades with the headset, so
+    // [FEATURE:CINEMA-TRANSITION-FADE 4/5] The monitor fades with the headset, so
     // the switch between the cinema source and the eye crop stays hidden.
-    const float brightness = g_spectator_eye_is_menu
+    // A value the XR frame has not refreshed for a few Presents (no XR frame
+    // rendered) is ignored, so the monitor cannot stay black.
+    const uint64_t transition_present =
+        g_cinema_transition_black_present.load(std::memory_order_relaxed);
+    const uint64_t spectator_present =
+        g_present_count.load(std::memory_order_relaxed);
+    const bool transition_fresh = transition_present != UINT64_MAX &&
+        spectator_present >= transition_present &&
+        spectator_present - transition_present <= 8;
+    const float brightness = g_spectator_eye_is_menu || !transition_fresh
         ? 1.0f
         : 1.0f - static_cast<float>(g_cinema_transition_black_x1000.load(
               std::memory_order_relaxed)) / 1000.0f;
@@ -58021,7 +58031,7 @@ bool create_openxr_swapchains() {
         g_mode3_uniform_fade_ready.store(
             fade_ready, std::memory_order_release);
     }
-    // [FEATURE:CINEMA-TRANSITION-FADE 2/3] The cinema transition draws with the
+    // [FEATURE:CINEMA-TRANSITION-FADE 2/5] The cinema transition draws with the
     // same full-eye fade pipeline, on every build. It does not set
     // g_mode3_uniform_fade_ready, which only decides whether the 5.x HUD fade
     // fill may be replaced.
@@ -61455,6 +61465,9 @@ void render_openxr_test_frame(
         uint32_t image_index{};
         bool acquired{};
         bool command_list_recording{};
+        // The sentinel path moves the image out of RENDER_TARGET; nothing
+        // may draw into it afterwards.
+        bool xr_image_left_render_target{};
         bool spectator_eye_captured{};
         int64_t flight_xr_record_begin{};
         w3vr::pipeline_flight::GpuToken flight_xr_gpu{};
@@ -63866,6 +63879,7 @@ void render_openxr_test_frame(
                         to_rtv.Transition.StateBefore,
                         to_rtv.Transition.StateAfter);
                     g_xr_command_list->ResourceBarrier(1, &to_rtv);
+                    xr_image_left_render_target = true;
                 }
             }
 
@@ -64398,50 +64412,6 @@ void render_openxr_test_frame(
             }
         }
 
-        // [FEATURE:CINEMA-TRANSITION-FADE 3/3] Black over the whole eye images
-        // (scene, cinema panel and HUD) when the view switches between the 3D
-        // Cinema panel and the normal VR view, then a fade back in. Drawn last
-        // so it covers everything submitted; the desktop spectator copies its
-        // eye earlier and applies the same value in its own blit.
-        {
-            static w3vr::cinema_transition::State cinema_transition_state{};
-            const w3vr::cinema_transition::Settings cinema_transition_settings{
-                g_config.cinema_transition_hold_ms,
-                g_config.cinema_transition_fade_ms};
-            const float cinema_transition_black =
-                w3vr::cinema_transition::update(
-                    cinema_transition_state, cinema_transition_settings,
-                    cinema_panel, fullscreen_menu, GetTickCount64(),
-                    current_present);
-            static bool cinema_transition_was_black{};
-            static uint32_t cinema_transition_logs{};
-            g_cinema_transition_black_x1000.store(
-                static_cast<uint32_t>(std::clamp(
-                    std::lround(cinema_transition_black * 1000.0f), 0L, 1000L)),
-                std::memory_order_relaxed);
-            const bool cinema_transition_black_now =
-                cinema_transition_black > 0.0f;
-            if (cinema_transition_black_now != cinema_transition_was_black) {
-                cinema_transition_was_black = cinema_transition_black_now;
-                // One line per start and end of a transition, bounded.
-                if (cinema_transition_logs < 64) {
-                    ++cinema_transition_logs;
-                    log_line(
-                        "Cinema transition %s present=%llu panel=%d",
-                        cinema_transition_black_now ? "black" : "clear",
-                        static_cast<unsigned long long>(current_present),
-                        cinema_panel ? 1 : 0);
-                }
-            }
-            if (cinema_transition_black_now && command_list_recording &&
-                submitted && !fullscreen_menu) {
-                const uint32_t alpha = static_cast<uint32_t>(std::clamp(
-                    std::lround(cinema_transition_black * 255.0f), 0L, 255L));
-                record_mode3_uniform_fade(
-                    swapchain, image_index, projection_views.data(), alpha);
-            }
-        }
-
         if (retained_hud_runtime_audit_active()) {
             maybe_write_mode3_hud_audit(current_present);
         }
@@ -64461,6 +64431,80 @@ void render_openxr_test_frame(
                     : &projection_views[spec_eye].fov;
                 record_spectator_eye_capture(
                     swapchain, image_index, fullscreen_menu, spec_rect, spec_fov);
+            }
+        }
+
+        // [FEATURE:CINEMA-TRANSITION-FADE 5/5] Black over the whole eye images
+        // (scene, cinema panel and HUD) when the view switches between the 3D
+        // Cinema panel and the normal VR view, then a fade back in. Drawn last,
+        // after every spectator capture, so it covers everything submitted and
+        // the spectator applies the same value once in its own blit.
+        {
+            static w3vr::cinema_transition::State cinema_transition_state{};
+            const w3vr::cinema_transition::Settings cinema_transition_settings{
+                g_config.cinema_transition_hold_ms,
+                g_config.cinema_transition_fade_ms};
+            // The mod applies a gameplay camera every pair; a few Presents
+            // without one mean the next cutscene has taken over the camera.
+            constexpr uint64_t kTransitionCameraMissingAge = 4;
+            const bool gameplay_camera_missing =
+                last_hmd_camera == UINT64_MAX ||
+                (current_present >= last_hmd_camera &&
+                    current_present - last_hmd_camera >
+                        kTransitionCameraMissingAge);
+            const float cinema_transition_black =
+                w3vr::cinema_transition::update(
+                    cinema_transition_state, cinema_transition_settings,
+                    cinema_panel, fullscreen_menu, gameplay_camera_missing,
+                    GetTickCount64(), current_present);
+            const bool cinema_transition_black_now =
+                cinema_transition_black > 0.0f;
+            // Without the fade pipeline the headset keeps hard cuts, so the
+            // monitor must not fade either.
+            const bool cinema_transition_drawable =
+                g_xr_fade_pipeline != nullptr;
+            g_cinema_transition_black_x1000.store(
+                cinema_transition_drawable
+                    ? static_cast<uint32_t>(std::clamp(
+                          std::lround(cinema_transition_black * 1000.0f),
+                          0L, 1000L))
+                    : 0u,
+                std::memory_order_relaxed);
+            g_cinema_transition_black_present.store(
+                current_present, std::memory_order_relaxed);
+            static bool cinema_transition_was_black{};
+            static uint32_t cinema_transition_logs{};
+            if (cinema_transition_black_now != cinema_transition_was_black) {
+                cinema_transition_was_black = cinema_transition_black_now;
+                // One line per start and end of a transition, bounded.
+                if (cinema_transition_logs < 64) {
+                    ++cinema_transition_logs;
+                    log_line(
+                        "Cinema transition %s present=%llu panel=%d "
+                        "camera_missing=%d drawable=%d",
+                        cinema_transition_black_now ? "black" : "clear",
+                        static_cast<unsigned long long>(current_present),
+                        cinema_panel ? 1 : 0,
+                        gameplay_camera_missing ? 1 : 0,
+                        cinema_transition_drawable ? 1 : 0);
+                }
+            }
+            if (cinema_transition_black_now && command_list_recording &&
+                submitted && !fullscreen_menu &&
+                !xr_image_left_render_target) {
+                const uint32_t alpha = static_cast<uint32_t>(std::clamp(
+                    std::lround(cinema_transition_black * 255.0f), 0L, 255L));
+                // The bootstrap panel is a quad over the whole first slice;
+                // an empty imageRect makes the fade cover each slice fully.
+                std::vector<XrCompositionLayerProjectionView>
+                    transition_views = projection_views;
+                if (cinema_panel && !cinema_projection_panel_ready) {
+                    for (auto& view : transition_views) {
+                        view.subImage.imageRect = {};
+                    }
+                }
+                record_mode3_uniform_fade(
+                    swapchain, image_index, transition_views.data(), alpha);
             }
         }
 

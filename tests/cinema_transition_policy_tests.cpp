@@ -24,8 +24,9 @@ using w3vr::cinema_transition::update;
 
 // One Present every 10 ms keeps the arithmetic readable.
 float step(State& state, const Settings& settings, bool panel, uint64_t present,
-           bool suppressed = false) {
-    return update(state, settings, panel, suppressed, present * 10, present);
+           bool suppressed = false, bool camera_missing = false) {
+    return update(state, settings, panel, suppressed, camera_missing,
+        present * 10, present);
 }
 
 void test_first_frame_is_not_a_switch() {
@@ -90,8 +91,78 @@ void test_short_gameplay_camera_between_cutscenes_stays_black() {
         "re-entry restarts the hold from black");
     expect(near(step(state, settings, true, 140), 1.0f),
         "still black during the new hold");
-    expect(step(state, settings, true, 160) < 1.0f,
-        "the next cutscene fades in");
+    float black = 1.0f;
+    for (uint64_t present = 141; present <= 160; ++present) {
+        black = step(state, settings, true, present);
+    }
+    expect(black < 1.0f, "the next cutscene fades in");
+}
+
+void test_longer_gameplay_camera_between_cutscenes_stays_black() {
+    State state{};
+    const Settings settings{150, 300, 32};
+    step(state, settings, true, 0);
+    expect(near(step(state, settings, false, 100), 1.0f), "exit is black");
+    // The gameplay camera stays 20 Presents, then the next cutscene starts and
+    // the detector re-enters 25 Presents after the last gameplay camera.
+    for (uint64_t present = 101; present < 120; ++present) {
+        expect(near(step(state, settings, false, present), 1.0f),
+            "black during the gameplay camera");
+    }
+    for (uint64_t present = 120; present < 145; ++present) {
+        expect(near(step(state, settings, false, present, false, true), 1.0f),
+            "black while the camera is missing before re-entry");
+    }
+    expect(near(step(state, settings, true, 145), 1.0f),
+        "re-entry is still black");
+}
+
+void test_missing_camera_hold_is_bounded() {
+    State state{};
+    const Settings settings{150, 300, 32, 2000};
+    step(state, settings, true, 0);
+    step(state, settings, false, 100);
+    float black = 1.0f;
+    uint64_t present = 101;
+    for (; present < 300; ++present) {
+        black = step(state, settings, false, present, false, true);
+    }
+    expect(near(black, 1.0f), "black until max_exit_hold_ms");
+    for (; present <= 330; ++present) {
+        black = step(state, settings, false, present, false, true);
+    }
+    expect(black < 1.0f, "the fade starts after max_exit_hold_ms");
+}
+
+void test_hitch_across_hold_end_still_fades() {
+    State state{};
+    const Settings settings{150, 300, 32};
+    step(state, settings, false, 0);
+    step(state, settings, true, 10);
+    // The next frame arrives 900 ms later.
+    expect(near(step(state, settings, true, 100), 1.0f - 50.0f / 300.0f),
+        "the fade starts at most 50 ms before the late frame");
+}
+
+void test_menu_during_transition_ends_it() {
+    State state{};
+    const Settings settings{150, 300, 32};
+    step(state, settings, false, 0);
+    expect(near(step(state, settings, true, 10), 1.0f), "black");
+    expect(near(step(state, settings, true, 12, true), 0.0f),
+        "no overlay over the menu");
+    expect(near(step(state, settings, true, 13), 0.0f),
+        "same view after the menu does not restart the transition");
+}
+
+void test_zero_hold_fades_at_once() {
+    State state{};
+    const Settings settings{0, 300, 0};
+    step(state, settings, false, 0);
+    expect(near(step(state, settings, true, 10), 1.0f),
+        "fade starts black on the switch");
+    expect(near(step(state, settings, true, 25), 0.5f),
+        "fade runs from the switch");
 }
 
 void test_switch_during_fade_restarts_from_black() {
@@ -141,6 +212,11 @@ int main() {
     test_entry_cuts_to_black_then_fades_in();
     test_exit_holds_for_the_detector_reentry_window();
     test_short_gameplay_camera_between_cutscenes_stays_black();
+    test_longer_gameplay_camera_between_cutscenes_stays_black();
+    test_missing_camera_hold_is_bounded();
+    test_hitch_across_hold_end_still_fades();
+    test_menu_during_transition_ends_it();
+    test_zero_hold_fades_at_once();
     test_switch_during_fade_restarts_from_black();
     test_menus_draw_no_overlay_and_keep_the_view();
     test_zero_settings_disable_the_transition();

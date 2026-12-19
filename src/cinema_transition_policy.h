@@ -18,11 +18,20 @@ struct Settings {
     // Duration of the fade from black to the new view; 0 cuts straight back.
     uint32_t fade_ms{300};
     // After leaving the panel the detector needs 24 Presents without a
-    // gameplay camera before it can select the panel again. Black stays at
-    // least this many Presents (that window plus a margin), so a short return
-    // of the gameplay camera between two cutscenes never becomes visible.
+    // gameplay camera (cinema_enter_camera_age in dxgi_proxy.cpp) before it
+    // can select the panel again. Black stays at least this many Presents,
+    // that window plus a margin.
     uint32_t exit_hold_presents{32};
+    // After leaving the panel black also stays while the gameplay camera is
+    // missing again (the next cutscene has started and the detector is
+    // counting towards re-entry), up to this bound.
+    uint32_t max_exit_hold_ms{2000};
 };
+
+// A frame that arrives long after the last black one (a hitch at a cutscene
+// start) starts the fade at most this long before itself, so the fade-in is
+// still seen instead of popping in.
+inline constexpr uint64_t kMaxFadeStartLagMs = 50;
 
 struct State {
     bool initialized{};
@@ -43,11 +52,13 @@ inline bool enabled(const Settings& settings) {
 // Returns the black opacity (0 = no overlay, 1 = fully black) for this frame.
 // `suppressed` frames (fullscreen menus, loading screens) are drawn without an
 // overlay and do not update the tracked view, so the first frame after a menu
-// is compared with the last view before it.
+// is compared with the last view before it. `gameplay_camera_missing` is true
+// while the mod has not applied a gameplay camera for a few Presents.
 inline float update(State& state,
                     const Settings& settings,
                     bool panel,
                     bool suppressed,
+                    bool gameplay_camera_missing,
                     uint64_t now_ms,
                     uint64_t now_present) {
     if (!enabled(settings)) {
@@ -85,19 +96,26 @@ inline float update(State& state,
             now_present >= state.change_present
             ? now_present - state.change_present
             : 0;
-        const bool holding = elapsed_ms < settings.hold_ms ||
-            (state.exit && elapsed_presents < settings.exit_hold_presents);
-        if (holding) {
+        const bool exit_holding = state.exit &&
+            elapsed_ms < settings.max_exit_hold_ms &&
+            (elapsed_presents < settings.exit_hold_presents ||
+                gameplay_camera_missing);
+        if (elapsed_ms < settings.hold_ms || exit_holding) {
             state.last_black_ms = now_ms;
             return 1.0f;
         }
-        // The fade starts where the hold ended: at hold_ms, or at the last
-        // black frame when the Present bound ended it later.
+        // The fade starts where the hold ended: at hold_ms or at the last
+        // black frame, but not more than kMaxFadeStartLagMs before now.
         state.fading = true;
-        const uint64_t hold_end_ms = state.change_ms + settings.hold_ms;
-        state.fade_start_ms = hold_end_ms > state.last_black_ms
-            ? hold_end_ms
-            : state.last_black_ms;
+        uint64_t fade_start_ms = state.change_ms + settings.hold_ms;
+        if (state.last_black_ms > fade_start_ms) {
+            fade_start_ms = state.last_black_ms;
+        }
+        if (now_ms > kMaxFadeStartLagMs &&
+            now_ms - kMaxFadeStartLagMs > fade_start_ms) {
+            fade_start_ms = now_ms - kMaxFadeStartLagMs;
+        }
+        state.fade_start_ms = fade_start_ms;
     }
     const uint64_t fade_elapsed_ms = now_ms >= state.fade_start_ms
         ? now_ms - state.fade_start_ms
