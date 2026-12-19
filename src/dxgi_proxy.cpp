@@ -55,6 +55,7 @@
 #include "shadow_cascade_authority_policy.h"
 #include "smoke_eye_authority_policy.h"
 #include "spectator_view_policy.h"
+#include "cinema_transition_policy.h"
 #include "taau_submission_policy.h"
 #include "witcher_sense_extent_policy.h"
 #include "world_detail_range_policy.h"
@@ -595,6 +596,12 @@ struct Config {
     float cinema_scale{0.7f};
     float cinema_aspect_ratio{5.0f / 4.0f};
     bool cinema_full_vr{false};
+    // [FEATURE:CINEMA-TRANSITION-FADE 1/3] [openxr] cinema_transition_hold_ms
+    // and cinema_transition_fade_ms: black hold and fade-in when the view
+    // switches between the 3D Cinema panel and the normal VR view (both 0 =
+    // off).
+    uint32_t cinema_transition_hold_ms{150};
+    uint32_t cinema_transition_fade_ms{300};
     bool steady_icons{false};
     float menu_distance{1.5f};
     float cinema_render_stereo_strength{1.0f};
@@ -17000,6 +17007,10 @@ void load_config() {
             w3vr::ParseCinemaAspect(cinema_aspect));
         g_config.cinema_full_vr = read_ini_bool(
             "openxr", "cinema_full_vr", false);
+        g_config.cinema_transition_hold_ms = static_cast<uint32_t>(std::clamp(
+            read_ini_int("openxr", "cinema_transition_hold_ms", 150), 0, 2000));
+        g_config.cinema_transition_fade_ms = static_cast<uint32_t>(std::clamp(
+            read_ini_int("openxr", "cinema_transition_fade_ms", 300), 0, 2000));
         g_config.steady_icons = read_ini_bool(
             "openxr", "steady_icons", false);
         g_config.menu_distance = std::clamp(
@@ -56445,6 +56456,9 @@ UINT g_spectator_eye_cache_width{};
 UINT g_spectator_eye_cache_height{};
 DXGI_FORMAT g_spectator_eye_cache_source_format{DXGI_FORMAT_UNKNOWN};
 bool g_spectator_eye_cache_valid{};
+// [FEATURE:CINEMA-TRANSITION-FADE] Current cinema transition black (0..1000),
+// written by the XR frame, read by the desktop spectator blit.
+std::atomic<uint32_t> g_cinema_transition_black_x1000{};
 w3vr::spectator::SourceSubRect g_spectator_eye_subrect{};
 w3vr::spectator::EyeFovTangents g_spectator_eye_fov{};
 bool g_spectator_eye_is_menu{};
@@ -56611,10 +56625,12 @@ bool ensure_spectator_pipeline(DXGI_FORMAT target_format) {
 cbuffer SpectatorParams : register(b0) {
     float4 ndc_rect;
     float4 uv_rect;
+    float4 tint;  // x = brightness (cinema transition fade)
 };
 struct VsOut {
     float4 pos : SV_Position;
     float2 uv  : TEXCOORD0;
+    float brightness : TEXCOORD1;
 };
 VsOut vs_main(uint vid : SV_VertexID) {
     static const uint kIdx[6] = { 0, 1, 2, 2, 1, 3 };
@@ -56628,18 +56644,22 @@ VsOut vs_main(uint vid : SV_VertexID) {
     VsOut o;
     o.pos = float4(pos, 0.5, 1.0);
     o.uv = uv;
+    o.brightness = tint.x;
     return o;
 }
 )";
     static constexpr char kSpectatorPS[] = R"(
 Texture2D<float4> source_tex : register(t0);
 SamplerState linear_clamp : register(s0);
-float4 ps_main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+float4 ps_main(float4 pos : SV_Position, float2 uv : TEXCOORD0,
+               float brightness : TEXCOORD1) : SV_Target {
     float3 rgb = source_tex.SampleLevel(linear_clamp, uv, 0).rgb;
-    return float4(rgb, 1.0);
+    return float4(rgb * brightness, 1.0);
 }
-float4 ps_hud(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    return source_tex.SampleLevel(linear_clamp, uv, 0);
+float4 ps_hud(float4 pos : SV_Position, float2 uv : TEXCOORD0,
+              float brightness : TEXCOORD1) : SV_Target {
+    float4 hud = source_tex.SampleLevel(linear_clamp, uv, 0);
+    return float4(hud.rgb * brightness, hud.a);
 }
 )";
 
@@ -56695,7 +56715,7 @@ float4 ps_hud(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[1].Constants.ShaderRegister = 0;
-        params[1].Constants.Num32BitValues = 8;
+        params[1].Constants.Num32BitValues = 12;
         params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
         D3D12_STATIC_SAMPLER_DESC sampler{};
@@ -57248,10 +57268,17 @@ void present_spectator_view(IDXGISwapChain* swapchain) {
             0, g_spectator_srv_heap->GetGPUDescriptorHandleForHeapStart());
     }
 
-    const float constants[8]{
+    // [FEATURE:CINEMA-TRANSITION-FADE] The monitor fades with the headset, so
+    // the switch between the cinema source and the eye crop stays hidden.
+    const float brightness = g_spectator_eye_is_menu
+        ? 1.0f
+        : 1.0f - static_cast<float>(g_cinema_transition_black_x1000.load(
+              std::memory_order_relaxed)) / 1000.0f;
+    const float constants[12]{
         layout.ndc_left, layout.ndc_top, layout.ndc_right, layout.ndc_bottom,
-        layout.u0, layout.v0, layout.u1, layout.v1};
-    g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 8, constants, 0);
+        layout.u0, layout.v0, layout.u1, layout.v1,
+        brightness, 0.0f, 0.0f, 0.0f};
+    g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 12, constants, 0);
 
     D3D12_VIEWPORT vp{
         0.0f, 0.0f,
@@ -57301,11 +57328,12 @@ void present_spectator_view(IDXGISwapChain* swapchain) {
         } else {
             g_spectator_command_list->SetGraphicsRootDescriptorTable(0, hud_srv_gpu);
         }
-        const float hud_constants[8]{
+        const float hud_constants[12]{
             hud_layout.ndc_left, hud_layout.ndc_top,
             hud_layout.ndc_right, hud_layout.ndc_bottom,
-            hud_layout.u0, hud_layout.v0, hud_layout.u1, hud_layout.v1};
-        g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 8, hud_constants, 0);
+            hud_layout.u0, hud_layout.v0, hud_layout.u1, hud_layout.v1,
+            brightness, 0.0f, 0.0f, 0.0f};
+        g_spectator_command_list->SetGraphicsRoot32BitConstants(1, 12, hud_constants, 0);
         if (g_draw_instanced != nullptr) {
             g_draw_instanced(g_spectator_command_list, 6, 1, 0, 0);
         } else {
@@ -57992,6 +58020,16 @@ bool create_openxr_swapchains() {
         }
         g_mode3_uniform_fade_ready.store(
             fade_ready, std::memory_order_release);
+    }
+    // [FEATURE:CINEMA-TRANSITION-FADE 2/3] The cinema transition draws with the
+    // same full-eye fade pipeline, on every build. It does not set
+    // g_mode3_uniform_fade_ready, which only decides whether the 5.x HUD fade
+    // fill may be replaced.
+    if (g_config.cinema_transition_hold_ms != 0 ||
+        g_config.cinema_transition_fade_ms != 0) {
+        if (!initialize_mode3_uniform_fade_pipeline(selected_format)) {
+            log_line("Cinema transition fade pipeline unavailable; view switches stay hard cuts");
+        }
     }
     const bool cinema_projection_ready =
         initialize_anchored_cinema_projection_pipeline(
@@ -64357,6 +64395,50 @@ void render_openxr_test_frame(
                         image_index,
                         static_cast<unsigned long long>(current_present));
                 }
+            }
+        }
+
+        // [FEATURE:CINEMA-TRANSITION-FADE 3/3] Black over the whole eye images
+        // (scene, cinema panel and HUD) when the view switches between the 3D
+        // Cinema panel and the normal VR view, then a fade back in. Drawn last
+        // so it covers everything submitted; the desktop spectator copies its
+        // eye earlier and applies the same value in its own blit.
+        {
+            static w3vr::cinema_transition::State cinema_transition_state{};
+            const w3vr::cinema_transition::Settings cinema_transition_settings{
+                g_config.cinema_transition_hold_ms,
+                g_config.cinema_transition_fade_ms};
+            const float cinema_transition_black =
+                w3vr::cinema_transition::update(
+                    cinema_transition_state, cinema_transition_settings,
+                    cinema_panel, fullscreen_menu, GetTickCount64(),
+                    current_present);
+            static bool cinema_transition_was_black{};
+            static uint32_t cinema_transition_logs{};
+            g_cinema_transition_black_x1000.store(
+                static_cast<uint32_t>(std::clamp(
+                    std::lround(cinema_transition_black * 1000.0f), 0L, 1000L)),
+                std::memory_order_relaxed);
+            const bool cinema_transition_black_now =
+                cinema_transition_black > 0.0f;
+            if (cinema_transition_black_now != cinema_transition_was_black) {
+                cinema_transition_was_black = cinema_transition_black_now;
+                // One line per start and end of a transition, bounded.
+                if (cinema_transition_logs < 64) {
+                    ++cinema_transition_logs;
+                    log_line(
+                        "Cinema transition %s present=%llu panel=%d",
+                        cinema_transition_black_now ? "black" : "clear",
+                        static_cast<unsigned long long>(current_present),
+                        cinema_panel ? 1 : 0);
+                }
+            }
+            if (cinema_transition_black_now && command_list_recording &&
+                submitted && !fullscreen_menu) {
+                const uint32_t alpha = static_cast<uint32_t>(std::clamp(
+                    std::lround(cinema_transition_black * 255.0f), 0L, 255L));
+                record_mode3_uniform_fade(
+                    swapchain, image_index, projection_views.data(), alpha);
             }
         }
 
