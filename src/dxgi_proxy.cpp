@@ -61254,6 +61254,16 @@ void render_openxr_test_frame(
                   0.0f,
                   tracked_orientation.w / yaw_twist_length}
             : XrQuaternionf{0.0f, 0.0f, 0.0f, 1.0f};
+        // [FEATURE:CINEMA-RECENTERED-HEADING] With the controller-locked HUD
+        // the panel faces the recentred direction, like the HUD, instead of
+        // wherever the head happened to look when the cutscene started.
+        if (g_config.hud_controller_locked) {
+            std::scoped_lock pose_lock{g_hmd_pose_snapshot_mutex};
+            if (g_hmd_center_valid.load(std::memory_order_acquire)) {
+                cinema_projection_anchor.orientation =
+                    g_hmd_center_yaw_orientation;
+            }
+        }
         const XrVector3f head_position{
             (current_panel_views[0].pose.position.x +
                 current_panel_views[1].pose.position.x) * 0.5f,
