@@ -1342,3 +1342,17 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
   `CCustomCamera.fov` untouched during save restore and throughout third-person play.
 - Verified on 5.01 and 5.02 with a mounted bridge save (loads mounted on Roach on both builds) and
   on 5.02 through the Bram dialogue cutscene (clean dialogue, no horse HUD or riding through scene).
+
+## 2026-12-19/20: Spectator view, VR presets, cinema transition (#38, #39), release .10
+
+- #38 (desktop spectator view, complete 5.x VR graphics presets, new defaults, launcher loading
+  view) and #39 (black transition between the 3D Cinema panel and the VR view, spectator fades
+  with it) merged on `remaster` (9c886b1).
+- Headset checks on 5.02 (AMD GPU, Pico 4 over Virtual Desktop) by the maintainer: spectator view,
+  HUD modes, preset VR High, consecutive cutscenes, cutscene entry and exit, monitor view.
+- Headset-free on 5.02 (openxr-null-runtime): spectator view costs no measurable frame rate
+  (84.2 vs 84.1 pairs/s); D3D12 debug layer shows no new message from the spectator view (the
+  existing OpenXR swapchain barrier message ID 527 appears with and without it); dialogue runs
+  show the transition black and clear at every switch.
+- 4.04: smoke runs with the spectator view (#38) and from the release .10 zip.
+- Open: 5.01c in a headset; 4.04 in a headset with the new defaults.
