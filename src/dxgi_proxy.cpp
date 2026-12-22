@@ -40910,6 +40910,15 @@ bool read_native_player_root_pose(
         yaw += 360.0f;
     }
     yaw -= 180.0f;
+    static std::atomic<uint32_t> root_pose_log_count{};
+    if (g_config.runtime_diagnostics &&
+        root_pose_log_count.fetch_add(1, std::memory_order_relaxed) < 12) {
+        log_line(
+            "V9526 native player root pose player=%p position=%.4f,%.4f,%.4f "
+            "euler=%.3f,%.3f,%.3f yaw=%.3f",
+            player, position[0], position[1], position[2],
+            rotation[0], rotation[1], rotation[2], yaw);
+    }
     return std::isfinite(position[0]) && std::isfinite(position[1]) &&
         std::isfinite(position[2]) && std::isfinite(yaw);
 }
@@ -44876,8 +44885,15 @@ bool native_head_pose_signature_matches(
     return true;
 }
 
+// The script channel is the same on 4.04 and 5.x: GetHeadBoneIndex is byte-identical
+// (script stack cursor at +0x30), and the bone-matrix native keeps its
+// (this, stack, float* result) shape. 5.x resolves both through the address table
+// with their signatures; 4.04 keeps its original prologue checks.
 void install_engine_native_head_pose_hooks() {
-    if (!engine_build_supported()) {
+    using w3vr::engine_addresses::Function;
+    const auto build = running_game_build();
+    const bool remaster = w3vr::game_build::is_remaster(build);
+    if (!engine_build_supported() && !remaster) {
         return;
     }
     if (g_native_head_pose_hooks_ready.load(std::memory_order_acquire)) {
@@ -44888,8 +44904,10 @@ void install_engine_native_head_pose_hooks() {
         return;
     }
 
-    constexpr uintptr_t kGetHeadBoneIndexRva = 0x01C4B550;
-    constexpr uintptr_t kGetBoneWorldMatrixRva = 0x0152E600;
+    const uintptr_t kGetHeadBoneIndexRva =
+        w3vr::engine_addresses::rva(build, Function::ActorGetHeadBoneIndex);
+    const uintptr_t kGetBoneWorldMatrixRva =
+        w3vr::engine_addresses::rva(build, Function::EntityGetBoneWorldMatrix);
     static constexpr uint8_t kGetHeadBoneIndexPrologue[] = {
         0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xFF, 0x42,
         0x30, 0x48, 0x81, 0xC1, 0x00, 0x02, 0x00, 0x00, 0x49,
@@ -44898,8 +44916,19 @@ void install_engine_native_head_pose_hooks() {
         0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89,
         0x70, 0x18, 0x48, 0x89, 0x78, 0x20, 0x55, 0x48, 0x8D,
         0x68, 0xA1, 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00};
-    auto* head_target = module + kGetHeadBoneIndexRva;
-    auto* matrix_target = module + kGetBoneWorldMatrixRva;
+    // On 5.x the table checks the longer per-build signatures first; the shared
+    // prologue check below then runs on every build.
+    auto* head_target = remaster
+        ? engine_function_target(Function::ActorGetHeadBoneIndex)
+        : module + kGetHeadBoneIndexRva;
+    auto* matrix_target = remaster
+        ? engine_function_target(Function::EntityGetBoneWorldMatrix)
+        : module + kGetBoneWorldMatrixRva;
+    if (head_target == nullptr || matrix_target == nullptr) {
+        log_line("V9526 native head provider disabled: address unknown on build %s",
+            w3vr::game_build::name(build));
+        return;
+    }
     if (!native_head_pose_signature_matches(
             head_target,
             kGetHeadBoneIndexPrologue,
@@ -44909,9 +44938,9 @@ void install_engine_native_head_pose_hooks() {
             kGetBoneWorldMatrixPrologue,
             sizeof(kGetBoneWorldMatrixPrologue))) {
         log_line(
-            "V9526 native head provider disabled: Witcher 3 4.04 "
-            "script callback signature mismatch head=%p matrix=%p",
-            head_target, matrix_target);
+            "V9526 native head provider disabled: script callback "
+            "signature mismatch build=%s head=%p matrix=%p",
+            w3vr::game_build::name(build), head_target, matrix_target);
         return;
     }
 
@@ -45205,15 +45234,20 @@ void install_engine_camera_direction_hook() {
 
 
 void initialize_engine_player_pose_helpers() {
-    if (!engine_build_supported()) {
+    using w3vr::engine_addresses::Function;
+    const auto build = running_game_build();
+    const bool remaster = w3vr::game_build::is_remaster(build);
+    if (!engine_build_supported() && !remaster) {
         return;
     }
-    constexpr uintptr_t kTransformToEulerRva = 0x02C9C30;
     auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    g_engine_transform_to_euler = module != nullptr
-        ? reinterpret_cast<EngineTransformToEulerFn>(
-            module + kTransformToEulerRva)
-        : nullptr;
+    uint8_t* target = remaster
+        ? engine_function_target(Function::TransformToEuler)
+        : module != nullptr
+            ? module + w3vr::engine_addresses::rva(build, Function::TransformToEuler)
+            : nullptr;
+    g_engine_transform_to_euler =
+        reinterpret_cast<EngineTransformToEulerFn>(target);
     log_line(
         "Player-pose helper initialized transform_to_euler=%p",
         reinterpret_cast<void*>(g_engine_transform_to_euler));

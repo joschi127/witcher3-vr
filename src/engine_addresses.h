@@ -41,6 +41,9 @@ enum class Function : size_t {
     FsrUpscaleDispatch,    // FSR upscale dispatch (state, frame_data, params, index, ...)
     FrustumAabbTest,       // (frustum, world box {min, max}): 1 = box fully outside the frustum
     GuiFillRect,           // 2D colour quad into the GUI target (_, x, y, w, h, const uint8_t rgba[4])
+    ActorGetHeadBoneIndex,  // native CActor.GetHeadBoneIndex (this, stack, int32_t* result)
+    EntityGetBoneWorldMatrix,  // native GetBoneWorldPositionByIndex (this, stack, float* result)
+    TransformToEuler,      // (const float* transform, float* euler): rotation of a 4x4 transform
     Count,
 };
 
@@ -612,6 +615,22 @@ inline constexpr uint8_t kGuiFillRect501Bytes[] = {
     0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x89,
     0x7C, 0x24, 0x18, 0x55, 0x48, 0x8D, 0x6C, 0x24, 0xB9, 0x48, 0x81, 0xEC,
     0xD0, 0x00, 0x00, 0x00, 0x8B, 0xDA, 0x41, 0x8B, 0xF1};
+// First-person head channel: the whole script native (identical in 4.04 and every
+// 5.x build) and the prologues of the bone-matrix native and the transform-to-euler
+// helper (identical in 5.01, 5.01c and 5.02; 5.x uses VEX after the prologue).
+inline constexpr uint8_t kActorGetHeadBoneIndexBytes[] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0xFF, 0x42, 0x30, 0x48, 0x81,
+    0xC1, 0x00, 0x02, 0x00, 0x00, 0x49, 0x8B, 0xD8, 0x48, 0x8B, 0x01, 0xFF,
+    0x50, 0x38, 0x48, 0x85, 0xDB, 0x74, 0x02, 0x89, 0x03, 0x48, 0x83, 0xC4,
+    0x20, 0x5B, 0xC3};
+inline constexpr uint8_t kEntityGetBoneWorldMatrix501Bytes[] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x70, 0x18, 0x48,
+    0x89, 0x78, 0x20, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x00,
+    0x01, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0x70, 0xE8};
+inline constexpr uint8_t kTransformToEuler501Bytes[] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x57, 0x48, 0x81, 0xEC, 0x90,
+    0x00, 0x00, 0x00, 0xC5, 0xFA, 0x10, 0x41, 0x04, 0xC5, 0xFA, 0x10, 0x69,
+    0x24, 0xC5, 0xF8, 0x29, 0x70, 0xE8, 0xC5, 0xFA};
 // Code at the two fade sites, checked before the fill-rect detour is placed:
 // the GUI pass's "fade amount > 0" test (vcomiss xmm0,[rdi+0x48]; jae) and the
 // call instructions that end at the two return addresses.
@@ -1139,6 +1158,15 @@ inline constexpr Entry kEntries[] = {
             sig(kFrustumAabbTest501Bytes)}}},
     {"GuiFillRect", 0, {{0x01C99780, 0x01C991E0, 0x01CA3410}},
         {{sig(kGuiFillRect501Bytes), sig(kGuiFillRect501Bytes), sig(kGuiFillRect501Bytes)}}},
+    {"Actor.GetHeadBoneIndex", 0x01C4B550, {{0x0210A1F0, 0x02109300, 0x02118FA0}},
+        {{sig(kActorGetHeadBoneIndexBytes), sig(kActorGetHeadBoneIndexBytes),
+            sig(kActorGetHeadBoneIndexBytes)}}},
+    {"Entity.GetBoneWorldMatrix", 0x0152E600, {{0x02259FC0, 0x02258730, 0x02265900}},
+        {{sig(kEntityGetBoneWorldMatrix501Bytes), sig(kEntityGetBoneWorldMatrix501Bytes),
+            sig(kEntityGetBoneWorldMatrix501Bytes)}}},
+    {"TransformToEuler", 0x002C9C30, {{0x003B2540, 0x003B36C0, 0x003B2680}},
+        {{sig(kTransformToEuler501Bytes), sig(kTransformToEuler501Bytes),
+            sig(kTransformToEuler501Bytes)}}},
 };
 static_assert(sizeof(kEntries) / sizeof(kEntries[0]) ==
     static_cast<size_t>(Function::Count));
