@@ -53709,6 +53709,8 @@ void test_mode_capture_if_pending(IDXGISwapChain* swapchain) {
 // its threshold crossing into one synthetic native stick transaction, then
 // release it when the measured REDengine yaw reaches the configured angle.
 // Mouse, right-stick Y, locomotion and every other camera mode are untouched.
+void apply_first_person_gamepad_transform(DWORD user_index, XINPUT_STATE* state);
+
 DWORD WINAPI hook_xinput_get_state(
     DWORD user_index, XINPUT_STATE* state) {
     if (g_xinput_get_state == nullptr) {
@@ -53723,7 +53725,15 @@ DWORD WINAPI hook_xinput_get_state(
             selected, XUSER_MAX_COUNT, std::memory_order_relaxed);
         return result;
     }
+    apply_first_person_gamepad_transform(user_index, state);
+    return result;
+}
 
+// [FEATURE:FIRST-PERSON-GAMEPAD-TRANSFORM] Snap turn, the HMD body-follow
+// servo and the snap locomotion heading rewrite one controller's sticks. 4.04
+// (and 5.x under Proton) reach this through XInputGetState; 5.x on Windows
+// through GameInput, which converts its reading to an XINPUT_STATE first.
+void apply_first_person_gamepad_transform(DWORD user_index, XINPUT_STATE* state) {
     const bool snap_turn_enabled =
         g_config.engine_first_person_snap_turn;
     const bool head_follow_configured =
@@ -53742,7 +53752,7 @@ DWORD WINAPI hook_xinput_get_state(
     if ((!snap_turn_enabled && !head_follow_enabled) ||
         g_camera_mode.load(std::memory_order_relaxed) != 2 ||
         cinema_active) {
-        return result;
+        return;
     }
 
     // [TRIAL:FIRST-PERSON-AIM V9526 2/3] Native aiming owns the complete
@@ -53750,11 +53760,11 @@ DWORD WINAPI hook_xinput_get_state(
     // the HMD-to-body servo while REDengine is steering its own aim basis.
     if (g_first_person_engine_aim_active.load(
             std::memory_order_acquire)) {
-        return result;
+        return;
     }
 
     if (g_first_person_bridge_combat.load(std::memory_order_relaxed)) {
-        return result;
+        return;
     }
 
     // The native hard-lock state must receive the physical right stick for
@@ -53762,7 +53772,7 @@ DWORD WINAPI hook_xinput_get_state(
     // servo or suppress RX while the target-relative base is fresh.
     if (native_combat_lock_owner_recent(
             g_present_count.load(std::memory_order_relaxed))) {
-        return result;
+        return;
     }
 
     const SHORT raw_thumb_x = state->Gamepad.sThumbRX;
@@ -53778,7 +53788,7 @@ DWORD WINAPI hook_xinput_get_state(
             g_first_person_snap_controller.load(std::memory_order_relaxed);
     }
     if (selected != user_index) {
-        return result;
+        return;
     }
 
     if (snap_turn_enabled) {
@@ -53936,7 +53946,6 @@ DWORD WINAPI hook_xinput_get_state(
     // [TRIAL:FIRST-PERSON-SNAP-MOVEMENT-HEADING V9518 2/2] Apply after the
     // discrete edge has armed its target, but independently from synthetic RX.
     remap_first_person_snap_locomotion_heading(state);
-    return result;
 }
 
 // [FEATURE:TEST-MODE-GAMEINPUT] Remaster 5.01 reads the gamepad through the
@@ -54206,6 +54215,9 @@ bool STDMETHODCALLTYPE gameinput_virtual_reading_get_raw_report(void*, void** re
     }
     return false;
 }
+bool first_person_gamepad_transform_configured();
+void apply_first_person_gamepad_transform_to_gameinput(GameInputGamepadStateV3* state);
+
 bool STDMETHODCALLTYPE gameinput_virtual_reading_get_gamepad_state(
     void*, GameInputGamepadStateV3* state) {
     if (state == nullptr) {
@@ -54222,6 +54234,11 @@ bool STDMETHODCALLTYPE gameinput_virtual_reading_get_gamepad_state(
         state->right_y = pad.ry;
         state->left_trigger = pad.lt;
         state->right_trigger = pad.rt;
+    }
+    // The virtual pad stands in for a real one in test runs, so it gets the
+    // same first-person stick transform as a hooked hardware reading.
+    if (first_person_gamepad_transform_configured()) {
+        apply_first_person_gamepad_transform_to_gameinput(state);
     }
     return true;
 }
@@ -54485,12 +54502,59 @@ void gameinput_diag_hook(void* target, void* detour, void** original, const char
         target);
 }
 
+void merge_test_input_into_gameinput_state(bool valid, GameInputGamepadStateV3* state);
+
+// The first-person stick transform needs the gamepad hook outside test mode.
+bool first_person_gamepad_transform_configured() {
+    return g_config.engine_first_person_snap_turn ||
+        g_config.engine_first_person_hmd_body_follow;
+}
+
 bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
     void* reading, GameInputGamepadStateV3* state) {
     const bool valid = g_gameinput_get_gamepad_state(reading, state);
-    if (state == nullptr || !test_mode_active()) {
+    if (state == nullptr) {
         return valid;
     }
+    if (test_mode_active()) {
+        merge_test_input_into_gameinput_state(valid, state);
+    }
+    if (valid && first_person_gamepad_transform_configured()) {
+        apply_first_person_gamepad_transform_to_gameinput(state);
+    }
+    return valid;
+}
+
+// GameInput sticks are -1..1 floats; the first-person transform works on
+// XInput's signed 16-bit values. Only sticks it changed are written back, so
+// an untouched reading keeps its full float precision.
+void apply_first_person_gamepad_transform_to_gameinput(GameInputGamepadStateV3* state) {
+    const auto to_short = [](float value) {
+        return static_cast<SHORT>(std::clamp(value * 32767.0f, -32768.0f, 32767.0f));
+    };
+    XINPUT_STATE xinput{};
+    xinput.Gamepad.sThumbLX = to_short(state->left_x);
+    xinput.Gamepad.sThumbLY = to_short(state->left_y);
+    xinput.Gamepad.sThumbRX = to_short(state->right_x);
+    xinput.Gamepad.sThumbRY = to_short(state->right_y);
+    const XINPUT_GAMEPAD before = xinput.Gamepad;
+    // GameInput has no user index; the transform latches one controller, so
+    // all readings share index 0.
+    apply_first_person_gamepad_transform(0, &xinput);
+    const auto to_float = [](SHORT value) {
+        return std::clamp(static_cast<float>(value) / 32767.0f, -1.0f, 1.0f);
+    };
+    if (xinput.Gamepad.sThumbLX != before.sThumbLX ||
+        xinput.Gamepad.sThumbLY != before.sThumbLY) {
+        state->left_x = to_float(xinput.Gamepad.sThumbLX);
+        state->left_y = to_float(xinput.Gamepad.sThumbLY);
+    }
+    if (xinput.Gamepad.sThumbRX != before.sThumbRX) {
+        state->right_x = to_float(xinput.Gamepad.sThumbRX);
+    }
+}
+
+void merge_test_input_into_gameinput_state(bool valid, GameInputGamepadStateV3* state) {
     g_test_gameinput_gamepad_calls.fetch_add(1, std::memory_order_relaxed);
     w3vr::test_input::PadState physical{};
     if (valid) {
@@ -54505,7 +54569,7 @@ bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
     }
     w3vr::test_input::PadState pad{};
     if (!valid || !test_mode_exchange_pad(&physical, pad)) {
-        return valid;
+        return;
     }
     state->buttons |= w3vr::test_input::to_gameinput_buttons(pad.buttons);
     if (pad.lx != 0.0f || pad.ly != 0.0f) {
@@ -54518,7 +54582,6 @@ bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
     }
     state->left_trigger = std::max(state->left_trigger, pad.lt);
     state->right_trigger = std::max(state->right_trigger, pad.rt);
-    return valid;
 }
 
 // Readings share one implementation; hook its GetGamepadState once.
@@ -54626,6 +54689,11 @@ HRESULT WINAPI hook_gameinput_initialize(REFIID riid, void** object) {
     hook(vtable[kGameInputGetNextReadingSlot],
         reinterpret_cast<void*>(&hook_gameinput_get_next_reading),
         reinterpret_cast<void**>(&g_gameinput_get_next_reading), "GetNextReading");
+    // Outside test mode only the two reading getters are needed: they reach
+    // the readings whose GetGamepadState carries the first-person transform.
+    if (!test_mode_active()) {
+        return hr;
+    }
     hook(vtable[kGameInputGetPreviousReadingSlot],
         reinterpret_cast<void*>(&hook_gameinput_get_previous_reading),
         reinterpret_cast<void**>(&g_gameinput_get_previous_reading), "GetPreviousReading");
@@ -54703,7 +54771,7 @@ void install_test_input_fallback_probes() {
 
 void install_gameinput_hooks() {
     if (!w3vr::game_build::is_remaster(running_game_build()) ||
-        !test_mode_active()) {
+        (!test_mode_active() && !first_person_gamepad_transform_configured())) {
         return;
     }
     HMODULE module = LoadLibraryW(L"GameInputRedist.dll");
@@ -54716,7 +54784,7 @@ void install_gameinput_hooks() {
         MH_EnableHook(target) == MH_OK;
     log_line("GameInput GameInputInitialize hook %s target=%p",
         ok ? "installed" : "failed", target);
-    if (!ok) {
+    if (!ok && test_mode_active()) {
         install_test_input_fallback_probes();
     }
 }
