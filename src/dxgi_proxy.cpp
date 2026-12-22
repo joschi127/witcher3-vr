@@ -27550,6 +27550,29 @@ void check_aim_probe_pipeline(
     }
 }
 
+// Diagnostics only ([debug] first_person_aim_diagnostics): log every shader
+// pair seen in a 6x1 draw (the crosshair candidate shape) once, so a run that
+// aims a crossbow shows which pair appears with the crosshair on a new build.
+void log_new_aim_candidate_pair(
+    ID3D12PipelineState* pipeline, bool aim_probe, uint64_t present) {
+    static std::mutex mutex{};
+    static std::unordered_set<uint64_t> seen{};
+    const auto info = lookup_pipeline_info(pipeline);
+    const uint64_t key = info.vs_hash * 0x9E3779B97F4A7C15ull ^ info.ps_hash;
+    {
+        std::scoped_lock lock{mutex};
+        if (seen.size() >= 256 || !seen.insert(key).second) {
+            return;
+        }
+    }
+    log_first_person_aim_diagnostic(
+        "FPAIM candidate pair present=%llu pso=%p vs=0x%llX ps=0x%llX rt=%u probe=%d",
+        static_cast<unsigned long long>(present), pipeline,
+        static_cast<unsigned long long>(info.vs_hash),
+        static_cast<unsigned long long>(info.ps_hash),
+        info.render_target_count, aim_probe ? 1 : 0);
+}
+
 // [PERF:AIM-PROBE-PIPELINES 3/3] indexed comes from the caller instead of a
 // strstr over the draw source. No source ever contained "Indexed": the
 // lowercase "draw-indexed-cbv" route counts as non-indexed on purpose (see
@@ -27574,6 +27597,7 @@ void sample_aim_pso_probe(
         }
         if (g_config.first_person_aim_diagnostics) {
             check_aim_probe_pipeline(pipeline, aim_probe, present);
+            log_new_aim_candidate_pair(pipeline, aim_probe, present);
         }
     }
     if (!g_aim_pso_probe_active.load()) {
