@@ -1356,3 +1356,34 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
   show the transition black and clear at every switch.
 - 4.04: smoke runs with the spectator view (#38) and from the release .10 zip.
 - Open: 5.01c in a headset; 4.04 in a headset with the new defaults.
+
+## 2026-12-22: First person on 5.x
+
+- Problem (Discord report on release .9): in first person on 5.x the camera sat to the left of the
+  head and Geralt's head stayed visible. Cause: the first-person head channel (script natives
+  `GetHeadBoneIndex` / `GetBoneWorldPositionByIndex`, hooked by the DLL) and `TransformToEuler` had
+  hardcoded 4.04 addresses and stayed off on 5.x, so first person fell back to the static
+  third-person offsets; head hiding, strafe, the state bridge (sprint/horse/boat/combat offsets),
+  headset aiming and the combat lock all hang off that channel.
+- Fix: the three functions are in `src/engine_addresses.h` for 5.01, 5.01c and 5.02 (whole script
+  native and prologues identical on all three; checked with `w3vr_address_check`). The script VM
+  layout (stack cursor at +0x30) and the player layout (root position +0xA0, transform +0x70) are
+  unchanged: head 1.70 m above the root at the same XY, yaw from the transform equals the camera
+  yaw.
+- Gamepad head follow (snap turn + HMD body follow) on 5.x: the stick transform is shared between
+  the XInput hook and GameInput `GetGamepadState`; outside test mode the GameInput reading getters
+  are hooked only when the option is on.
+- Headless runs (openxr-null-runtime, first person forced with `engine.camera_mode=2`), records in
+  the local run folders FP1 to FP10:
+  - 5.02 before the fix: camera on the static path, no head pose.
+  - 5.02 after: head pose published and applied, head hidden (looking down shows hands, body and
+    the neck opening, the same as on 4.04), state bridge `foot_idle/walk/sprint`,
+    `horse_idle/trot`; strafe keeps the camera yaw while moving sideways; crossbow aim (hold RB):
+    Geralt's arm follows a 25 degree head turn; snap turn 45 degrees each way and body follow +40
+    degrees with walking in the new direction.
+  - 5.01 and 5.01c: hooks verified, head pose published, view correct.
+  - 4.04: hooks at the original addresses, head pose published (regression run).
+- Not covered headless: combat (target lock), boats, the dialogue-on-horseback scene switch in a
+  headset, comfort. 5.02 has no AimProbe crosshair fingerprint, so the shader-based aim direction
+  override stays off there (new diagnostic: `[debug] first_person_aim_diagnostics=1` logs every
+  shader pair of a 6x1 draw once).

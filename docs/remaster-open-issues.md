@@ -64,7 +64,10 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 - 4.04 headset check of the menu panel and menu mono camera changes (#30/#31 apply to 4.04 too).
 - Headsets and runtimes other than a Pico 4 over Virtual Desktop on Windows and WiVRn on Linux;
   NVIDIA GPUs beyond one user's setup.
-- VR controllers and the first-person mode on 5.x.
+- VR controllers on 5.x. First person on 5.x in a headset: checked only with the null HMD (see
+  `docs/remaster-port-status.md`, 2026-12-22); open there: combat lock, boats, the crosshair-based
+  aim direction on 5.02 (no AimProbe fingerprint; bolts still follow the headset ray through the
+  script channel) and the reticle convergence through `WorldVectorToViewRatio` (4.04 only).
 
 ## Not ported yet
 

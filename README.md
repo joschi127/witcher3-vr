@@ -85,8 +85,9 @@ them, so turn off automatic game updates. What works and what does not:
 - Camera: use the game's **close** exploration and combat cameras (**Configure Settings for VR** sets
   them). The 5.x default "Modern" camera re-frames while walking; in VR, where the camera pitch is
   locked, that shows as the camera jumping between far and near when you start or stop walking.
-- First-person mode and VR motion controllers are not tested on 5.x yet; the 5.x port is developed
-  and played in third person with a gamepad.
+- First-person mode works on 5.x since this update but is checked only without a headset so far;
+  VR motion controllers are not tested on 5.x. The 5.x port is developed and played in third person
+  with a gamepad.
 - Unknown or newer game builds are detected and the game hooks stay disabled, so an update of the
   game does not break it blindly, but the mod then does nothing.
 - Release packages are on [this fork's releases page](https://github.com/joschi127/witcher3-vr/releases)
@@ -139,7 +140,7 @@ Cinema mode supports `5:4`, `4:3`, `16:10` and `16:9` presentation formats.
 
 ### First-Person View
 
-First-person mode is available for exploration, combat, horseback riding and sailing. Some animations and unusual camera situations can still look better in third person. On the Remastered version (5.x) first person is not tested yet (see [Remastered (5.x) status](#remastered-5x-status)).
+First-person mode is available for exploration, combat, horseback riding and sailing. Some animations and unusual camera situations can still look better in third person. On the Remastered version (5.x) first person is checked only without a headset so far (see [Remastered (5.x) status](#remastered-5x-status)).
 
 ### VR HUD Editor
 

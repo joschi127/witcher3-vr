@@ -6,9 +6,22 @@ Collected on `remaster` since v0.9.8v2-remastered.10; this file becomes the next
 ## Changes compared to v0.9.8v2-remastered.10
 
 
+### 3D Cinema
+
 - 3D Cinema cutscenes with the **Controller-locked HUD**: the cinema screen now appears in the recentred
   direction instead of where you happened to look when the cutscene started, so you no longer have to
   keep looking to the side for the whole scene.
   The screen also stays in place when you turn your head far away from it (before, it jumped to a
   second position beyond about 45 degrees). Controller-locked HUD and 3D Cinema cutscenes are the
   launcher defaults for new installs and *Restore Defaults*; the example INI now shows them too.
+
+### First person on 5.x
+
+- First person now works on the Remastered version (5.01, 5.01c, 5.02). Before, the camera sat
+  beside Geralt's head and his head stayed visible; now the camera follows the head bone, the head
+  is hidden, and walking, sprinting, horseback, strafing and crossbow aiming with the headset work
+  as on 4.04 (reported on Discord).
+- Gamepad head follow (snap turn plus body follows the headset, launcher option) now also works
+  on 5.x on Windows, where the game reads the gamepad through GameInput.
+- Checked without a headset (null OpenXR runtime) on 5.02, 5.01 and 5.01c, and 4.04 for
+  regressions; not yet checked in a headset.
