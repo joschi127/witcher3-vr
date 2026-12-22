@@ -1387,3 +1387,8 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
   headset, comfort. 5.02 has no AimProbe crosshair fingerprint, so the shader-based aim direction
   override stays off there (new diagnostic: `[debug] first_person_aim_diagnostics=1` logs every
   shader pair of a 6x1 draw once).
+- Review follow-up: GameInput has no user index and the game queries readings per device, so the
+  snap-turn state machine now latches one device (the device of the last reading query on the
+  thread; other devices are ignored for snap turn, as other XInput user indices are). The reading
+  diagnostics (GetInputKind, GetDevice, query log) are installed only in test mode. Run FP11
+  (5.02, same script as the snap/follow run): passed, snap and body follow identical to before.
