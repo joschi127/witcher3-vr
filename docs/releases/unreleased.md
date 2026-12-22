@@ -19,8 +19,9 @@ Collected on `remaster` since v0.9.8v2-remastered.10; this file becomes the next
 
 - First person now works on the Remastered version (5.01, 5.01c, 5.02). Before, the camera sat
   beside Geralt's head and his head stayed visible; now the camera follows the head bone, the head
-  is hidden, and walking, sprinting, horseback, strafing and crossbow aiming with the headset work
-  as on 4.04 (reported on Discord).
+  is hidden, and walking, sprinting, horseback and strafing work as on 4.04 (reported on Discord).
+  Crossbow bolts follow the headset; the crosshair-based aim correction and the reticle
+  convergence of 4.04 are not ported to 5.x yet.
 - Gamepad head follow (snap turn plus body follows the headset, launcher option) now also works
   on 5.x on Windows, where the game reads the gamepad through GameInput.
 - Checked without a headset (null OpenXR runtime) on 5.02, 5.01 and 5.01c, and 4.04 for
