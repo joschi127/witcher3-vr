@@ -7034,6 +7034,9 @@ std::atomic<uint64_t> g_first_person_engine_aim_gameplay_since_present{
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 XInputGetStateFn g_xinput_get_state{};
 std::atomic<DWORD> g_first_person_snap_controller{XUSER_MAX_COUNT};
+// GameInput has no user index: the snap controller latch there is the device
+// of the first reading the transform sees (index 0); other devices map to 1.
+std::atomic<void*> g_first_person_snap_gameinput_device{};
 std::atomic<bool> g_first_person_snap_stick_latched{true};
 std::atomic<bool> g_first_person_snap_native_drive_active{};
 std::atomic<int> g_first_person_snap_native_drive_direction{};
@@ -41549,6 +41552,8 @@ bool acquire_pair_frozen_native_head_pose(
 void reset_first_person_snap_turn(bool require_recenter) {
     g_first_person_snap_controller.store(
         XUSER_MAX_COUNT, std::memory_order_relaxed);
+    g_first_person_snap_gameinput_device.store(
+        nullptr, std::memory_order_relaxed);
     g_first_person_snap_stick_latched.store(
         require_recenter, std::memory_order_relaxed);
     g_first_person_snap_native_drive_active.store(
@@ -54216,7 +54221,8 @@ bool STDMETHODCALLTYPE gameinput_virtual_reading_get_raw_report(void*, void** re
     return false;
 }
 bool first_person_gamepad_transform_configured();
-void apply_first_person_gamepad_transform_to_gameinput(GameInputGamepadStateV3* state);
+void apply_first_person_gamepad_transform_to_gameinput(
+    GameInputGamepadStateV3* state, DWORD user_index = 0);
 
 bool STDMETHODCALLTYPE gameinput_virtual_reading_get_gamepad_state(
     void*, GameInputGamepadStateV3* state) {
@@ -54510,6 +54516,35 @@ bool first_person_gamepad_transform_configured() {
         g_config.engine_first_person_hmd_body_follow;
 }
 
+// The game queries readings per device and reads each one right away on the
+// same thread, so the device of the last query on this thread identifies the
+// reading without IGameInputReading::GetDevice (which would add a reference).
+thread_local void* t_gameinput_last_reading{};
+thread_local void* t_gameinput_last_reading_device{};
+
+void remember_gameinput_reading_device(HRESULT hr, void** reading, void* device) {
+    if (SUCCEEDED(hr) && reading != nullptr && *reading != nullptr) {
+        t_gameinput_last_reading = *reading;
+        t_gameinput_last_reading_device = device;
+    }
+}
+
+// Index 0 for the latched device (or an unknown one), 1 for any other device,
+// so only one pad drives the snap-turn state machine, as on XInput.
+DWORD first_person_gameinput_user_index(void* reading) {
+    void* const device =
+        reading == t_gameinput_last_reading ? t_gameinput_last_reading_device : nullptr;
+    if (device == nullptr) {
+        return 0;
+    }
+    void* expected = nullptr;
+    if (g_first_person_snap_gameinput_device.compare_exchange_strong(
+            expected, device, std::memory_order_relaxed)) {
+        return 0;
+    }
+    return expected == device ? 0 : 1;
+}
+
 bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
     void* reading, GameInputGamepadStateV3* state) {
     const bool valid = g_gameinput_get_gamepad_state(reading, state);
@@ -54520,7 +54555,8 @@ bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
         merge_test_input_into_gameinput_state(valid, state);
     }
     if (valid && first_person_gamepad_transform_configured()) {
-        apply_first_person_gamepad_transform_to_gameinput(state);
+        apply_first_person_gamepad_transform_to_gameinput(
+            state, first_person_gameinput_user_index(reading));
     }
     return valid;
 }
@@ -54528,8 +54564,12 @@ bool STDMETHODCALLTYPE hook_gameinput_get_gamepad_state(
 // GameInput sticks are -1..1 floats; the first-person transform works on
 // XInput's signed 16-bit values. Only sticks it changed are written back, so
 // an untouched reading keeps its full float precision.
-void apply_first_person_gamepad_transform_to_gameinput(GameInputGamepadStateV3* state) {
+void apply_first_person_gamepad_transform_to_gameinput(
+    GameInputGamepadStateV3* state, DWORD user_index) {
     const auto to_short = [](float value) {
+        if (!std::isfinite(value)) {
+            return SHORT{0};
+        }
         return static_cast<SHORT>(std::clamp(value * 32767.0f, -32768.0f, 32767.0f));
     };
     XINPUT_STATE xinput{};
@@ -54538,9 +54578,8 @@ void apply_first_person_gamepad_transform_to_gameinput(GameInputGamepadStateV3* 
     xinput.Gamepad.sThumbRX = to_short(state->right_x);
     xinput.Gamepad.sThumbRY = to_short(state->right_y);
     const XINPUT_GAMEPAD before = xinput.Gamepad;
-    // GameInput has no user index; the transform latches one controller, so
-    // all readings share index 0.
-    apply_first_person_gamepad_transform(0, &xinput);
+    // GameInput has no user index; the caller maps the latched device to 0.
+    apply_first_person_gamepad_transform(user_index, &xinput);
     const auto to_float = [](SHORT value) {
         return std::clamp(static_cast<float>(value) / 32767.0f, -1.0f, 1.0f);
     };
@@ -54611,6 +54650,9 @@ void hook_gameinput_reading(void* reading) {
     g_gameinput_gamepad_state_target.store(target, std::memory_order_release);
     log_line("GameInput IGameInputReading::GetGamepadState hook %s target=%p",
         ok ? "installed" : "failed", target);
+    if (!test_mode_active()) {
+        return;  // The reading diagnostics below are for test runs only.
+    }
     void** const vtable = *reinterpret_cast<void***>(reading);
     gameinput_diag_hook(vtable[kGameInputReadingGetInputKindSlot],
         reinterpret_cast<void*>(&hook_gameinput_reading_get_input_kind),
@@ -54627,8 +54669,11 @@ HRESULT STDMETHODCALLTYPE hook_gameinput_get_current_reading(
     const HRESULT hr = gameinput_is_virtual_device(device) ?
         gameinput_virtual_current_reading(kind, reading) :
         g_gameinput_get_current_reading(self, kind, device, reading);
-    gameinput_diag_query("current", kind, device, hr,
-        SUCCEEDED(hr) && reading != nullptr ? *reading : nullptr);
+    if (test_mode_active()) {
+        gameinput_diag_query("current", kind, device, hr,
+            SUCCEEDED(hr) && reading != nullptr ? *reading : nullptr);
+    }
+    remember_gameinput_reading_device(hr, reading, device);
     g_test_gameinput_reading_calls.fetch_add(1, std::memory_order_relaxed);
     g_test_gameinput_reading_kinds.fetch_or(kind, std::memory_order_relaxed);
     if (SUCCEEDED(hr)) {
@@ -54650,6 +54695,7 @@ HRESULT STDMETHODCALLTYPE hook_gameinput_get_next_reading(
     }
     const HRESULT hr =
         g_gameinput_get_next_reading(self, reference, kind, device, reading);
+    remember_gameinput_reading_device(hr, reading, device);
     g_gameinput_diag.next_calls.fetch_add(1, std::memory_order_relaxed);
     g_test_gameinput_reading_calls.fetch_add(1, std::memory_order_relaxed);
     g_test_gameinput_reading_kinds.fetch_or(kind, std::memory_order_relaxed);
