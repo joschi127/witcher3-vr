@@ -85,10 +85,13 @@ them, so turn off automatic game updates. What works and what does not:
 - Camera: use the game's **close** exploration and combat cameras (**Configure Settings for VR** sets
   them). The 5.x default "Modern" camera re-frames while walking; in VR, where the camera pitch is
   locked, that shows as the camera jumping between far and near when you start or stop walking.
-- First-person mode is supported on 5.x and tested in a headset on 5.02 (exploration, combat,
-  horseback, switching at any time, transitions into cutscenes); the crossbow works but aims less
-  precisely than on 4.04. VR motion controllers are not tested on 5.x. The 5.x port is mainly
-  played in third person with a gamepad.
+- First-person mode is supported on 5.x and tested in a headset on 5.02: the camera follows
+  Geralt's head, his head is hidden, the right stick turns left and right only (look up and down
+  with the headset), and exploration, indoor areas, combat, horseback, switching at any time and
+  transitions into cutscenes work. Known limits: the crossbow works but aims less precisely than on
+  4.04, the camera can briefly dip into Roach's neck at a gallop, and boats are not checked in a
+  headset yet. For combat and riding we still recommend third person. VR motion controllers are not
+  tested on 5.x.
 - Unknown or newer game builds are detected and the game hooks stay disabled, so an update of the
   game does not break it blindly, but the mod then does nothing.
 - Release packages are on [this fork's releases page](https://github.com/joschi127/witcher3-vr/releases)
@@ -141,7 +144,7 @@ Cinema mode supports `5:4`, `4:3`, `16:10` and `16:9` presentation formats.
 
 ### First-Person View
 
-First-person mode is available for exploration, combat, horseback riding and sailing. Some animations and unusual camera situations can still look better in third person. On the Remastered version (5.x) first person is supported and tested in a headset on 5.02 (see [Remastered (5.x) status](#remastered-5x-status)).
+First-person mode is available for exploration, combat, horseback riding and sailing. Some animations and unusual camera situations can still look better in third person. On the Remastered version (5.x) first person is supported and tested in a headset on 5.02; third person remains the recommended way to fight and ride (see [Remastered (5.x) status](#remastered-5x-status)).
 
 ### VR HUD Editor
 

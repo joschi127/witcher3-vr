@@ -65,7 +65,8 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 - Headsets and runtimes other than a Pico 4 over Virtual Desktop on Windows and WiVRn on Linux;
   NVIDIA GPUs beyond one user's setup.
 - VR controllers on 5.x. First person on 5.x: tested in a headset on 5.02 only (5.01 and 5.01c
-  with the null HMD); boats not checked in a headset. Not ported: the crosshair-based aim direction
+  with the null HMD); boats not checked in a headset. At a gallop the first-person camera can
+  briefly dip into Roach's neck (minor, cause not analysed yet; reported 2026-12-23). Not ported: the crosshair-based aim direction
   on 5.02 (no AimProbe fingerprint; bolts follow the headset ray through the script channel, usable
   but less precise) and the reticle convergence through `WorldVectorToViewRatio` (4.04 only).
 

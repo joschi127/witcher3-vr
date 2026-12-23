@@ -27,7 +27,9 @@ Collected on `remaster` since v0.9.8v2-remastered.10; this file becomes the next
   a controller tool can send it (for example a DS4Windows touchpad swipe).
 - Gamepad head follow (snap turn plus body follows the headset, launcher option) now also works
   on 5.x on Windows, where the game reads the gamepad through GameInput.
-- Tested in a headset on 5.02: exploration, combat, horseback, switching first person on and off
-  at any time and transitions into cutscenes work; the crossbow is usable but less precise than on
-  4.04. Checked without a headset (null OpenXR runtime) on 5.01 and 5.01c, and on 4.04 for
-  regressions.
+- Tested in a headset on 5.02: exploration, indoor areas, combat, horseback, switching first person
+  on and off at any time and transitions into cutscenes work; the right stick turns left and right
+  only (look up and down with the headset). Known limits: the crossbow is usable but less precise
+  than on 4.04, the camera can briefly dip into Roach's neck at a gallop, and boats are not checked
+  in a headset yet. Third person stays our recommendation for combat and riding.
+  Checked without a headset (null OpenXR runtime) on 5.01 and 5.01c, and on 4.04 for regressions.

@@ -1398,8 +1398,10 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
 - Headset check by the maintainer on 5.02 (Pico 4 over Virtual Desktop, AMD GPU), test build
   combining first person (28c45b0, toggle on F4 through a DS4Windows touchpad swipe) and the
   recentered cinema heading: first person works well, switching on and off at any time is
-  smooth, combat and horseback are playable, switching into and out of cutscenes works. The
-  crossbow is usable but not precise (crosshair aim correction not ported to 5.x).
+  smooth, combat and horseback are playable, switching into and out of cutscenes works, indoor
+  areas cause no camera jumps, and the right stick turns only left and right (pitch comes from the
+  headset only). The crossbow is usable but not precise (crosshair aim correction not ported to
+  5.x). At a gallop the camera briefly dips into Roach's neck now and then (open, minor).
 - Result: first person on 5.x counts as supported and tested (5.02 in a headset; 5.01 and 5.01c
   headless). Boats were not part of the headset check.
 - Both sessions ended through the game menu with the known 5.02 exit crash
