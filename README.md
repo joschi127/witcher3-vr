@@ -52,8 +52,8 @@ Turn off automatic game updates (GOG Galaxy, Heroic, Steam) to stay on a support
 
 ## Remastered (5.x) status
 
-Remastered support is stable: in third-person Stereo with a gamepad the game has been played for
-weeks on 5.x without blockers (a complete playthrough is in progress), and first person is
+Remastered support is stable: in third-person Stereo with a gamepad the game has been played on
+many days on 5.x without blockers (a complete playthrough is in progress), and first person is
 supported too. Several features of the Next-Gen version are not ported yet (see below). It supports patches 5.01,
 5.01c and 5.02 and is developed and tested with the GOG release on an AMD GPU with a Pico 4 over
 Virtual Desktop. Newer patches are detected and the mod stays inactive there until it supports
