@@ -1392,3 +1392,15 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
   thread; other devices are ignored for snap turn, as other XInput user indices are). The reading
   diagnostics (GetInputKind, GetDevice, query log) are installed only in test mode. Run FP11
   (5.02, same script as the snap/follow run): passed, snap and body follow identical to before.
+
+## 2026-12-23: First person on 5.x, headset check
+
+- Headset check by the maintainer on 5.02 (Pico 4 over Virtual Desktop, AMD GPU), test build
+  combining first person (28c45b0, toggle on F4 through a DS4Windows touchpad swipe) and the
+  recentered cinema heading: first person works well, switching on and off at any time is
+  smooth, combat and horseback are playable, switching into and out of cutscenes works. The
+  crossbow is usable but not precise (crosshair aim correction not ported to 5.x).
+- Result: first person on 5.x counts as supported and tested (5.02 in a headset; 5.01 and 5.01c
+  headless). Boats were not part of the headset check.
+- Both sessions ended through the game menu with the known 5.02 exit crash
+  (`c0000409` in `witcher3.exe`), seen at almost every exit since 2026-12-13 with every DLL.
