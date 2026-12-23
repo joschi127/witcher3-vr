@@ -370,6 +370,32 @@ void TestRecenterKey(const w3vr::ConfigPaths& paths) {
         "an unknown recenter key survives load and save");
 }
 
+void TestFirstPersonToggleKey(const w3vr::ConfigPaths& paths) {
+    WriteBaseFixtures(paths);
+    std::wstring error;
+    Require(w3vr::LoadConfiguration(paths).state.first_person_toggle_key == "F11",
+        "missing first_person_toggle_key loads as F11");
+
+    w3vr::LauncherState state;
+    state.mode = w3vr::RenderMode::StereoNone;
+    state.first_person_toggle_key = "F4";
+    w3vr::IniDocument vr;
+    w3vr::IniDocument game;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "first_person_toggle_key") == "F4",
+        "the selected toggle key is written to [engine] first_person_toggle_key");
+
+    auto loaded_vr = w3vr::IniDocument::Load(paths.vr_ini, error);
+    Require(loaded_vr.has_value(), "VR fixture load failed");
+    loaded_vr->Set("engine", "first_person_toggle_key", "0x7b");
+    Write(paths.vr_ini, loaded_vr->Serialize());
+    state = w3vr::LoadConfiguration(paths).state;
+    Require(state.first_person_toggle_key == "0x7b" &&
+            w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "first_person_toggle_key") == "0x7b",
+        "an unknown first person toggle key survives load and save");
+}
+
 void TestAllModes(const w3vr::ConfigPaths& paths) {
     for (int index = 0;
         index < static_cast<int>(w3vr::RenderMode::Count); ++index) {
@@ -2307,6 +2333,7 @@ int main() {
         TestAllModes(paths);
         TestRemasteredAndOptionalAfw(paths);
         TestRecenterKey(paths);
+        TestFirstPersonToggleKey(paths);
         TestOptiscalerAndAlwaysAsym(paths);
         TestDlssLabelsAndLegacyAuto(paths);
         TestFallbackAndAtomicSave(paths);

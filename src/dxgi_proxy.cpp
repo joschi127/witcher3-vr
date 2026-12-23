@@ -592,6 +592,7 @@ struct Config {
     enum class HudFadeMode : uint8_t { Remove, Uniform, Native };
     HudFadeMode hud_fade_mode{HudFadeMode::Uniform};
     int recenter_virtual_key{VK_F9};
+    int first_person_toggle_virtual_key{VK_F11};
     float menu_scale{0.7f};
     float cinema_scale{0.7f};
     float cinema_aspect_ratio{5.0f / 4.0f};
@@ -17270,6 +17271,17 @@ void load_config() {
             "engine", "first_person_strafe", true);
         g_config.engine_first_person_snap_turn = read_ini_bool(
             "engine", "first_person_snap_turn", false);
+        {
+            const auto toggle_key = read_ini_string(
+                "engine", "first_person_toggle_key", "F11");
+            const int virtual_key =
+                w3vr::hotkey_name::parse_virtual_key(toggle_key);
+            g_config.first_person_toggle_virtual_key = virtual_key != 0
+                ? virtual_key : VK_F11;
+            log_line("First person toggle key %s -> vk=0x%02X%s",
+                toggle_key.c_str(), g_config.first_person_toggle_virtual_key,
+                virtual_key != 0 ? "" : " (invalid, using F11)");
+        }
         g_config.engine_first_person_snap_turn_degrees = std::clamp(
             read_ini_float(
                 "engine", "first_person_snap_turn_degrees", 45.0f),
@@ -65737,7 +65749,10 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* swapchain, UINT sync_inte
             announce_camera_mode(camera_mode, "F8");
         }
     }
-    const bool f11_down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+    // The First Person toggle defaults to F11; [engine] first_person_toggle_key
+    // moves it, for example to a key a controller touchpad gesture sends.
+    const bool f11_down = (GetAsyncKeyState(
+        g_config.first_person_toggle_virtual_key) & 0x8000) != 0;
     const bool f11_pressed = f11_down &&
         !g_first_person_f11_latched.exchange(true, std::memory_order_relaxed);
     if (!f11_down) {

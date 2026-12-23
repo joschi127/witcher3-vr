@@ -127,6 +127,8 @@ struct LauncherState {
     // [openxr] recenter_key as written in the INI ("F9", "Space",
     // "NumpadDivide", or any other value the DLL accepts, which is kept).
     std::string recenter_key{"F9"};
+    // [engine] first_person_toggle_key, same format as recenter_key.
+    std::string first_person_toggle_key{"F11"};
     bool first_person_gamepad_head_follow{};
     int first_person_snap_turn_degrees{45};
     bool first_person_combat_exit{false};

@@ -83,6 +83,7 @@ enum ControlId {
     IdFirstPersonAnchorSmoothing,
     IdCameraFollow,
     IdRecenterKey,
+    IdFirstPersonToggleKey,
     IdHideStaticHudOutsideCombat,
     IdHudControllerLocked,
     IdFastMovementTransitions,
@@ -133,6 +134,7 @@ struct App {
     // A recenter_key from the INI that is not one of the offered keys; kept
     // as an extra choice so a save does not replace it silently.
     std::string custom_recenter_key;
+    std::string custom_first_person_toggle_key;
     float custom_spectator_fov{-1.0f};
     // Detected from witcher3.exe; PDAFWPlugin.dll is optional (not shipped).
     w3vr::GameEdition edition{w3vr::GameEdition::Unknown};
@@ -152,6 +154,12 @@ bool Remastered() {
 constexpr std::array<const char*, 3> kRecenterKeys{"F9", "Space", "NumpadDivide"};
 constexpr std::array<const wchar_t*, 3> kRecenterKeyLabels{L"F9", L"Space", L"Numpad /"};
 
+// First Person toggle keys offered in the launcher ([engine]
+// first_person_toggle_key). F4 is free in the mod and the game, so a
+// controller tool can send it, for example from a touchpad swipe.
+constexpr std::array<const char*, 2> kFirstPersonToggleKeys{"F11", "F4"};
+constexpr std::array<const wchar_t*, 2> kFirstPersonToggleKeyLabels{L"F11", L"F4"};
+
 constexpr std::array<float, 8> kSpectatorFovValues{
     0.0f, 75.0f, 80.0f, 85.0f, 90.0f, 95.0f, 100.0f, 110.0f};
 constexpr std::array<const wchar_t*, 8> kSpectatorFovLabels{
@@ -167,19 +175,28 @@ int SpectatorFovIndex(float fov) {
     return -1;
 }
 
-int RecenterKeyIndex(const std::string& value) {
+template <size_t N>
+int KeyIndexIn(const std::array<const char*, N>& keys, const std::string& value) {
     std::string lower = value;
     for (char& c : lower) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
-    for (size_t i = 0; i < kRecenterKeys.size(); ++i) {
-        std::string key = kRecenterKeys[i];
+    for (size_t i = 0; i < keys.size(); ++i) {
+        std::string key = keys[i];
         for (char& c : key) {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
         if (lower == key) return static_cast<int>(i);
     }
     return -1;
+}
+
+int RecenterKeyIndex(const std::string& value) {
+    return KeyIndexIn(kRecenterKeys, value);
+}
+
+int FirstPersonToggleKeyIndex(const std::string& value) {
+    return KeyIndexIn(kFirstPersonToggleKeys, value);
 }
 
 HWND Item(int id) {
@@ -664,6 +681,14 @@ bool CaptureState(LauncherState& state, std::wstring& error,
         ? std::string{kRecenterKeys[static_cast<size_t>(recenter_index)]}
         : (g_app.custom_recenter_key.empty()
             ? std::string{"F9"} : g_app.custom_recenter_key);
+    const int toggle_index = static_cast<int>(SendMessageW(
+        Item(IdFirstPersonToggleKey), CB_GETCURSEL, 0, 0));
+    state.first_person_toggle_key =
+        toggle_index >= 0 &&
+            toggle_index < static_cast<int>(kFirstPersonToggleKeys.size())
+        ? std::string{kFirstPersonToggleKeys[static_cast<size_t>(toggle_index)]}
+        : (g_app.custom_first_person_toggle_key.empty()
+            ? std::string{"F11"} : g_app.custom_first_person_toggle_key);
     state.hide_static_hud_outside_combat = SendMessageW(
         Item(IdHideStaticHudOutsideCombat), BM_GETCHECK, 0, 0) == BST_CHECKED;
     state.hud_controller_locked = SendMessageW(
@@ -1264,6 +1289,8 @@ void RestoreLauncherDefaults() {
         static_cast<int>(defaults.camera_follow_policy), 0);
     SendMessageW(Item(IdRecenterKey), CB_SETCURSEL,
         std::max(0, RecenterKeyIndex(defaults.recenter_key)), 0);
+    SendMessageW(Item(IdFirstPersonToggleKey), CB_SETCURSEL,
+        std::max(0, FirstPersonToggleKeyIndex(defaults.first_person_toggle_key)), 0);
     SendMessageW(Item(IdHideStaticHudOutsideCombat), BM_SETCHECK,
         defaults.hide_static_hud_outside_combat
             ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1498,6 +1525,8 @@ void PopulateControls() {
 
     HWND recenter_key = Item(IdRecenterKey);
     for (const auto* label : kRecenterKeyLabels) ComboAdd(recenter_key, label);
+    HWND toggle_key = Item(IdFirstPersonToggleKey);
+    for (const auto* label : kFirstPersonToggleKeyLabels) ComboAdd(toggle_key, label);
 
     const auto loaded = w3vr::LoadConfiguration(g_app.paths, Remastered());
     g_app.loaded = loaded.state;
@@ -1579,6 +1608,15 @@ void PopulateControls() {
         recenter_index = static_cast<int>(kRecenterKeys.size());
     }
     SendMessageW(recenter_key, CB_SETCURSEL, recenter_index, 0);
+    int toggle_index = FirstPersonToggleKeyIndex(loaded.state.first_person_toggle_key);
+    if (toggle_index < 0) {
+        g_app.custom_first_person_toggle_key = loaded.state.first_person_toggle_key;
+        const std::wstring label(g_app.custom_first_person_toggle_key.begin(),
+            g_app.custom_first_person_toggle_key.end());
+        ComboAdd(toggle_key, (label + L" (INI)").c_str());
+        toggle_index = static_cast<int>(kFirstPersonToggleKeys.size());
+    }
+    SendMessageW(toggle_key, CB_SETCURSEL, toggle_index, 0);
     SendMessageW(Item(IdHideStaticHudOutsideCombat), BM_SETCHECK,
         loaded.state.hide_static_hud_outside_combat
             ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1826,9 +1864,13 @@ void CreateInterface(HWND window) {
         {AddLabel(L"Angle", 950, 48, 52, 22),
          AddCombo(1005, 40, 135, IdFirstPersonSnapTurnDegrees)});
     AddTooltip(AddControl(L"BUTTON", L"Auto switch to third person during combats",
-        BS_AUTOCHECKBOX | WS_TABSTOP, 618, 76, 524, 28,
+        BS_AUTOCHECKBOX | WS_TABSTOP, 618, 76, 320, 28,
         IdFirstPersonCombatExit),
         L"Leaves First Person when combat begins and returns after combat has safely ended. Manual view changes cancel the pending automatic return.");
+    AddTooltips(
+        L"Key that toggles First Person in game: F11 (default) or F4. F4 is not used by the mod or the game, so a controller tool (for example a DS4Windows touchpad swipe) can send it. [engine] first_person_toggle_key also takes other F keys, Space or a virtual-key code.",
+        {AddLabel(L"Toggle", 950, 80, 52, 22),
+         AddCombo(1005, 72, 135, IdFirstPersonToggleKey)});
     AddTooltip(AddControl(L"BUTTON", L"Strafe Movement",
         BS_AUTOCHECKBOX | WS_TABSTOP, 618, 108, 255, 26,
         IdFirstPersonStrafe),

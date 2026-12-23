@@ -355,7 +355,7 @@ Suggested values:
 | `F8` | Toggle Standard and Near views |
 | `F9` | Recenter the VR view (launcher: **Recenter** with F9, Space or Numpad /; `[openxr] recenter_key` also takes other F keys or a virtual-key code) |
 | `F10` | Toggle Cinema Mode |
-| `F11` | Toggle First Person |
+| `F11` | Toggle First Person (launcher: **Toggle** with F11 or F4, for example for a DS4Windows touchpad swipe; `[engine] first_person_toggle_key` also takes other F keys or a virtual-key code) |
 
 Shortcuts may conflict with overlays or other mods. Disable or rebind conflicting software when a key does not respond.
 

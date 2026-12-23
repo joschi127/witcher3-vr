@@ -1736,6 +1736,11 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
         : 45;
     result.state.first_person_combat_exit = ReadBool(
         *vr, "engine", "first_person_combat_exit", false);
+    result.state.first_person_toggle_key =
+        ReadString(*vr, "engine", "first_person_toggle_key", "F11");
+    if (result.state.first_person_toggle_key.empty()) {
+        result.state.first_person_toggle_key = "F11";
+    }
     result.state.first_person_strafe = ReadBool(
         *vr, "engine", "first_person_strafe", true);
     result.state.first_person_anchor_smoothing = ReadBool(
@@ -1887,6 +1892,9 @@ bool BuildUpdatedDocuments(const ConfigPaths& paths, const LauncherState& state,
         std::to_string(snap_turn_degrees));
     vr_ini.Set("engine", "first_person_combat_exit",
         state.first_person_combat_exit ? "1" : "0");
+    vr_ini.Set("engine", "first_person_toggle_key",
+        state.first_person_toggle_key.empty()
+            ? std::string{"F11"} : state.first_person_toggle_key);
     vr_ini.Set("engine", "first_person_strafe",
         state.first_person_strafe ? "1" : "0");
     vr_ini.Set("engine", "first_person_anchor_smoothing",
