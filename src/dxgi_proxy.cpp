@@ -57433,20 +57433,23 @@ bool build_anchored_panel_clip_positions(
         const auto eye_space = rotate_vector(
             inverse_eye_orientation, relative_world);
         const float forward = -eye_space.z;
-        if (!std::isfinite(forward) || forward <= 0.02f) {
+        // [FIX:CINEMA-PANEL-CORNER-BEHIND-EYE] Homogeneous clip coordinates
+        // are linear in eye space, so a corner behind the eye stays valid and
+        // the rasterizer clips the quad. Failing here instead dropped the
+        // anchored panel for the mono fallback panel at another pose as soon
+        // as the head turned far enough away from a wide screen.
+        const float clip_x =
+            2.0f * (eye_space.x - tan_left * forward) / horizontal_span -
+            forward;
+        const float clip_y =
+            2.0f * (eye_space.y - tan_down * forward) / vertical_span -
+            forward;
+        if (!std::isfinite(forward) || !std::isfinite(clip_x) ||
+            !std::isfinite(clip_y)) {
             return false;
         }
-        const float tangent_x = eye_space.x / forward;
-        const float tangent_y = eye_space.y / forward;
-        const float ndc_x =
-            2.0f * (tangent_x - tan_left) / horizontal_span - 1.0f;
-        const float ndc_y =
-            2.0f * (tangent_y - tan_down) / vertical_span - 1.0f;
-        if (!std::isfinite(ndc_x) || !std::isfinite(ndc_y)) {
-            return false;
-        }
-        clip_positions[corner * 4 + 0] = ndc_x * forward;
-        clip_positions[corner * 4 + 1] = ndc_y * forward;
+        clip_positions[corner * 4 + 0] = clip_x;
+        clip_positions[corner * 4 + 1] = clip_y;
         clip_positions[corner * 4 + 2] = 0.5f * forward;
         clip_positions[corner * 4 + 3] = forward;
     }
@@ -64897,8 +64900,21 @@ void render_openxr_test_frame(
     if (pfn_xrSetPresentationTransformOFXR != nullptr) {
         XrfgPresentationTransformV1 presentation_transform{};
         presentation_transform.version = 1;
+        // The frame-generation layer gets the panel transform only while
+        // every corner is in front of both eyes; corners behind an eye are
+        // valid for the rasterizer but not for a perspective divide.
+        bool cinema_corners_in_front = true;
+        for (uint32_t eye = 0; eye < 2; ++eye) {
+            for (uint32_t corner = 0; corner < 4; ++corner) {
+                cinema_corners_in_front = cinema_corners_in_front &&
+                    cinema_projection_clip_positions[eye][corner * 4 + 3] >
+                        0.02f;
+            }
+        }
         presentation_transform.active =
-            cinema_panel && cinema_projection_panel_ready ? 1U : 0U;
+            cinema_panel && cinema_projection_panel_ready &&
+                cinema_corners_in_front
+            ? 1U : 0U;
         presentation_transform.view_count =
             presentation_transform.active != 0U ? 2U : 0U;
         presentation_transform.frame_id = current_present;
