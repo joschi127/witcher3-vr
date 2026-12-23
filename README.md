@@ -42,9 +42,9 @@ as a runtime dependency.
 | --- | --- | --- | --- |
 | Next-Gen 4.04 | 4.0.0.103190 | original mod | Supported, full feature set of the original mod |
 | Remastered 5.00b, 5.00c | | | Not supported (mod stays inactive) |
-| Remastered 5.01 | 5.0.0.1048522 | v0.9.8v2-remastered.1 | Playable beta, for details see [status](#remastered-5x-status) |
-| Remastered 5.01c | 5.0.0.1090142 | v0.9.8v2-remastered.7 | Playable beta, for details see [status](#remastered-5x-status) |
-| Remastered 5.02 | 5.0.0.1145604 | v0.9.8v2-remastered.7 | Playable beta, for details see [status](#remastered-5x-status) |
+| Remastered 5.01 | 5.0.0.1048522 | v0.9.8v2-remastered.1 | Supported, for details see [status](#remastered-5x-status) |
+| Remastered 5.01c | 5.0.0.1090142 | v0.9.8v2-remastered.7 | Supported, for details see [status](#remastered-5x-status) |
+| Remastered 5.02 | 5.0.0.1145604 | v0.9.8v2-remastered.7 | Supported, for details see [status](#remastered-5x-status) |
 | Newer patches | | | Not supported yet: the mod detects them and stays inactive |
 
 The executable version is shown in the properties of `bin\x64_dx12\witcher3.exe` (Details tab).
@@ -52,9 +52,9 @@ Turn off automatic game updates (GOG Galaxy, Heroic, Steam) to stay on a support
 
 ## Remastered (5.x) status
 
-Remastered support is a playable beta: in third-person Stereo the game has been fully playable so
-far, and a complete playthrough on 5.x is in progress (no blockers yet). Several features of the
-Next-Gen version are not ported yet (see below). It supports patches 5.01,
+Remastered support is stable: in third-person Stereo with a gamepad the game has been played for
+weeks on 5.x without blockers (a complete playthrough is in progress), and first person is
+supported too. Several features of the Next-Gen version are not ported yet (see below). It supports patches 5.01,
 5.01c and 5.02 and is developed and tested with the GOG release on an AMD GPU with a Pico 4 over
 Virtual Desktop. Newer patches are detected and the mod stays inactive there until it supports
 them, so turn off automatic game updates. What works and what does not:
@@ -80,7 +80,8 @@ them, so turn off automatic game updates. What works and what does not:
   OFXR and the other integrations are not ported yet.
 - HUD: the launcher's **Controller-locked HUD** option keeps the HUD in the recentered direction
   instead of following the head; it also holds subtitles and dialogue choices in Full VR cutscenes
-  and dialogues. A smaller HUD (`hud_size`) is filtered so text stays sharp, and the game's fades
+  and dialogues, and 3D Cinema cutscenes face the same direction. It is on by default for new
+  installs. A smaller HUD (`hud_size`) is filtered so text stays sharp, and the game's fades
   darken the whole view instead of showing a black rectangle on the HUD plane.
 - Camera: use the game's **close** exploration and combat cameras (**Configure Settings for VR** sets
   them). The 5.x default "Modern" camera re-frames while walking; in VR, where the camera pitch is
@@ -157,7 +158,7 @@ The table describes Next-Gen 4.04. For Remastered 5.x see [Remastered (5.x) stat
 | Feature | Status |
 | --- | --- |
 | The Witcher 3 Next-Gen 4.04 | Supported |
-| The Witcher 3 Remastered 5.x | Playable beta (Stereo, FXAA, FSR per eye or DLSS per eye) |
+| The Witcher 3 Remastered 5.x | Supported (Stereo, FXAA, FSR per eye or DLSS per eye) |
 | OpenXR | Supported |
 | VDXR | Supported and recommended for Quest headsets |
 | SteamVR OpenXR | Supported; standard Presentation Size |
@@ -186,7 +187,7 @@ The ForceDLAA parameter-query and resolution-override approach is adapted from
 ## Requirements
 
 - The Witcher 3 Next-Gen (2022), v4.0.4, DirectX 12 version, or The Witcher 3 Remastered, patch
-  5.01, 5.01c or 5.02 (playable beta, see [Remastered (5.x) status](#remastered-5x-status))
+  5.01, 5.01c or 5.02 (see [Remastered (5.x) status](#remastered-5x-status))
 - A working OpenXR runtime for your headset
 - A mouse and keyboard or gamepad
 - Windows 10 or Windows 11

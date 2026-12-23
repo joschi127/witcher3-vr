@@ -1,5 +1,5 @@
 param(
-    # Release name of this fork, e.g. v0.9.8v2-remastered.1
+    # Release name of this fork, e.g. v1.0.0 (see docs/adr/0006-own-version-numbers.md)
     [Parameter(Mandatory)]
     [string] $Version,
     # Markdown release notes copied into the package as RELEASE_NOTES.md

@@ -26,3 +26,4 @@ reverse-engineering material.
 | [0003](0003-build-guard-and-per-build-address-tables.md) | Build guard and per-build address tables | Accepted |
 | [0004](0004-adopt-kaarele-changes-feature-by-feature.md) | Adopt kaarele's changes feature by feature | Accepted |
 | [0005](0005-merge-with-kaarele-repository-home.md) | Possible merge with kaarele's project; home of a combined repository | Proposed |
+| [0006](0006-own-version-numbers.md) | Own version numbers from v1.0.0 | Accepted |

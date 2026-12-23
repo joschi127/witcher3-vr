@@ -2,14 +2,14 @@
 name: release
 description: >-
   End-to-end checklist for building, verifying, packaging, and publishing a
-  witcher3-vr fork release (v<upstream>-remastered.<n>) following
+  witcher3-vr fork release (own Semantic Versioning, e.g. v1.0.1) following
   docs/guidelines.md.
 ---
 
 # Fork Release Workflow
 
 Follow this procedure when the maintainer asks to cut a new fork release
-(naming: `v<upstream>-remastered.<n>`, e.g. `v0.9.8v2-remastered.8`). Combine
+(naming: Semantic Versioning since `v1.0.0`, see `docs/adr/0006-own-version-numbers.md`). Combine
 with `autonomous-session` to collect upfront approval for game-directory
 install tests, `git push`, tagging, and `gh release create`.
 

@@ -95,7 +95,8 @@ Procedure when the maintainer asks for a release:
 1. `remaster` clean and pushed; Release build and CTest green.
 2. Write `docs/releases/<name>.md` (user-facing changes, not included parts, known issues), starting
    from `docs/releases/unreleased.md`, where merged PRs add their user-facing changes;
-   naming `v<original version>-remastered.<n>`, e.g. `v0.9.8v2-remastered.1`.
+   naming: own Semantic Versioning since `v1.0.0` ([ADR 0006](adr/0006-own-version-numbers.md));
+   releases up to `v0.9.8v2-remastered.10` used `v<original version>-remastered.<n>`.
 3. Run the script; check the zip (no `PDAFWPlugin.dll`, no `dlc`, our DLL/launcher hashes in
    `Witcher3VR/BUILD.txt`).
 4. Install test from the zip on 5.x (and 4.04 when 4.04 code changed), launcher included, with the
