@@ -32,7 +32,10 @@ install tests, `git push`, tagging, and `gh release create`.
 
 1. Draft `docs/releases/<version>.md` starting from
    `docs/releases/unreleased.md` (user-facing changes, excluded third-party
-   parts, known issues).
+   parts, known issues), then append `docs/releases/quick-start.md` (without its
+   leading comment) so every release shows the step-by-step quick start. When
+   the install steps change, update it together with the README section
+   "Quick start (step by step)".
 2. Reset `docs/releases/unreleased.md` for the next cycle if its entries were
    promoted, and commit the release notes on `remaster`.
 
