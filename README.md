@@ -2,7 +2,7 @@
 
 <img src="launcher/icon/witcher3vr-launcher.svg" alt="Witcher 3 VR launcher icon" width="128" align="right">
 
-[![Listed on UnflatVR](https://img.shields.io/badge/Listed%20on-UnflatVR-5865F2)](https://unflatvr.com/game/pcvr/the-witcher-3-vr-remastered-joschi127/)
+[![Listed on UnflatVR]([https://img.shields.io/badge/Listed%20on-UnflatVR-5865F2](https://unflatvr.com/badge/mod/the-witcher-3-vr-remastered-joschi127.svg))](https://unflatvr.com/game/pcvr/the-witcher-3-vr-remastered-joschi127/)
 
 > [!NOTE]
 > This is a fork of [Witcher 3 VR](https://github.com/tig3rmast3r/witcher3-vr) by
