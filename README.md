@@ -2,6 +2,8 @@
 
 # The Witcher 3 VR
 
+[![Listed on UnflatVR: The Witcher 3 VR Remastered](https://unflatvr.com/badge/mod/the-witcher-3-vr-remastered-joschi127.svg)](https://unflatvr.com/game/pcvr/the-witcher-3-vr-remastered-joschi127/)
+
 > [!NOTE]
 > This is a fork of [Witcher 3 VR](https://github.com/tig3rmast3r/witcher3-vr) by
 > [tig3rmast3r](https://github.com/tig3rmast3r). All credit for the mod goes to him and to the
