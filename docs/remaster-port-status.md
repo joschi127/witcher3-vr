@@ -1406,3 +1406,32 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
   headless). Boats were not part of the headset check.
 - Both sessions ended through the game menu with the known 5.02 exit crash
   (`c0000409` in `witcher3.exe`), seen at almost every exit since 2026-12-13 with every DLL.
+
+## 2026-12-31: Custom FSR internal render scale on 5.x
+
+- Motivation: on 5.02 with FSR per eye, the gap between FSR Quality (67% internal scale, 130.4 fps /
+  7.67 ms per eye pair in headless 2140x1760 benchmarks on an AMD Radeon RX 7900 XTX) and FSR Native
+  AA (100%, 99.8 fps / 10.02 ms per eye pair) is large. Lowering `[openxr] resolution_scale` scales
+  the OpenXR swapchain and causes double resampling in streaming runtimes, whereas overriding FSR's
+  internal render scale keeps the OpenXR swapchain and HUD at 100% native resolution.
+- Mechanism: hooks `ffxQuery` in the exe's import table (`amd_fidelityfx_loader_dx12.dll`) alongside
+  the existing per-eye FSR IAT hooks. When `[engine] remaster_fsr_render_scale` is in `[0.50, 1.00]`
+  (default `0.0` = disabled, keeps the game's FSR preset), the hook overrides:
+  - `FFX_API_QUERY_DESC_TYPE_UPSCALE_GETUPSCALERATIOFROMQUALITYMODE` (`0x00010002`) with `1 / scale`,
+  - `FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE` (`0x00010003`) with even
+    pixel dimensions clamped to `[64, display]` (`remaster_fsr_render_scale_policy.h`).
+- Scope: applies to the FidelityFX loader / FSR 3.1+ path (`amd_fidelityfx_loader_dx12.dll`, e.g.
+  AMD GPUs on Windows). On GPUs that use the game's built-in FSR 2 path, the game skips `ffxQuery`
+  and keeps the in-game FSR quality preset.
+- Launcher: adds an `FSR Scale (5.x)` dropdown (`Game preset`, `100% (Native)` down to `55%` in 5%
+  steps), enabled only on 5.x in Stereo with FSR per eye selected.
+- Verification:
+  - Unit tests (`ctest`): 103/103 passed (including new `remaster_fsr_render_scale_policy_tests` and
+    launcher config round-trip tests).
+  - Headless 5.02 (`openxr-null-runtime`, 2140x1760 per eye, 100% swapchain, RX 7900 XTX):
+    - `FS1` (`0.85`, diagnostics + visual capture): PASSED; `ffxQuery(0x10003)` intercepted 1712/1712
+      times (`render=1426x1173 -> 1820x1496`), crisp eye images.
+    - `FS2` (`0.85`, unpaced benchmark): 117.1 fps (8.54 ms/pair, +17.3% / -1.48 ms vs Native AA).
+    - `FS3` (`0.90`, unpaced benchmark): 111.7 fps (8.95 ms/pair, +11.9% / -1.07 ms vs Native AA).
+- Open: headset check on 5.02 (85% / 90% image quality and smoothness in Virtual Desktop); 5.01 and
+  4.04 headless regression runs.

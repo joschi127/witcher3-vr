@@ -8,3 +8,11 @@ made.
 
 ## Changes compared to v1.0.1
 
+- **Custom FSR internal render scale on 5.x** (`[engine] remaster_fsr_render_scale` and Launcher
+  `FSR Scale (5.x)`): lets you choose intermediate FSR render scales between the game's Quality
+  (67%) and Native AA (100%) presets — or any custom factor from 0.50 to 1.00 (55%–100% in 5% steps
+  in the launcher, plus `Game preset` = 0.0 to keep the in-game FSR quality setting). The OpenXR
+  swapchain and HUD stay at 100% output resolution while FSR upscales from the chosen internal
+  scale. Applies to the FidelityFX loader / FSR 3.1+ path (e.g. AMD GPUs on Windows); the game's
+  built-in FSR 2 path keeps the in-game preset.
+

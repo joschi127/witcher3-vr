@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include "../src/remaster_fsr_render_scale_policy.h"
+
 #include <Windows.h>
 #include <ShlObj.h>
 
@@ -588,6 +590,13 @@ std::string FloatString(float value) {
     std::ostringstream stream;
     stream << std::fixed << std::setprecision(3) << value;
     return stream.str();
+}
+
+std::string FormatFsrRenderScale(float value) {
+    const float normalized =
+        remaster_fsr_render_scale::normalize_render_scale(value);
+    if (normalized <= 0.0f) return "0";
+    return FloatString(normalized);
 }
 
 std::wstring LastErrorMessage(const wchar_t* operation,
@@ -1600,6 +1609,9 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
         (aa_mode == 6 || backend == "dlss");
     result.state.fsr_per_eye = remastered && aa_mode == 5 &&
         !result.state.dlss_per_eye;
+    result.state.remaster_fsr_render_scale =
+        remaster_fsr_render_scale::normalize_render_scale(
+            ReadFloat(*vr, "engine", "remaster_fsr_render_scale", 0.0f));
     if (remastered && backend == "dlss") backend = "none";
     const int launcher_xr_mode = legacy_aer_mode
         ? 3
@@ -1968,6 +1980,8 @@ bool BuildUpdatedDocuments(const ConfigPaths& paths, const LauncherState& state,
         }
         vr_ini.Set("engine", "remaster_fsr_per_eye",
             state.fsr_per_eye && !state.dlss_per_eye ? "1" : "0");
+        vr_ini.Set("engine", "remaster_fsr_render_scale",
+            FormatFsrRenderScale(state.remaster_fsr_render_scale));
         // On 5.x the mod keeps the No-AA transport and gives the game's own
         // DLSS one history per eye when temporal_backend is dlss.
         vr_ini.Set("engine", "temporal_backend",

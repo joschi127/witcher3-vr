@@ -118,6 +118,14 @@ if(BUILD_TESTING)
     add_test(NAME renderer_world_detail_range_policy
         COMMAND w3vr_world_detail_range_policy_tests)
 
+    add_executable(w3vr_remaster_fsr_render_scale_policy_tests
+        tests/remaster_fsr_render_scale_policy_tests.cpp
+    )
+    target_include_directories(w3vr_remaster_fsr_render_scale_policy_tests
+        PRIVATE src)
+    add_test(NAME renderer_remaster_fsr_render_scale_policy
+        COMMAND w3vr_remaster_fsr_render_scale_policy_tests)
+
     add_executable(w3vr_spectator_view_policy_tests
         tests/spectator_view_policy_tests.cpp
     )

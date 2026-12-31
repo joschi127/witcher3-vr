@@ -256,8 +256,35 @@ void TestRemasteredAndOptionalAfw(const w3vr::ConfigPaths& paths) {
         "Remastered per-eye FSR documents build");
     Require(game.Get("PostProcess", "AAMode") == "5" &&
             game.Get("PostProcess", "FSR2Quality") == "2" &&
-            vr.Get("engine", "remaster_fsr_per_eye") == "1",
-        "Per-eye FSR writes AAMode 5, FSR2Quality 2 and remaster_fsr_per_eye=1");
+            vr.Get("engine", "remaster_fsr_per_eye") == "1" &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0",
+        "Per-eye FSR writes AAMode 5, FSR2Quality 2, remaster_fsr_per_eye=1 "
+        "and default remaster_fsr_render_scale=0");
+
+    // Custom FSR render scale override round-trip and clamping.
+    state.remaster_fsr_render_scale = 0.85f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0.850",
+        "Custom FSR render scale writes formatted [engine] remaster_fsr_render_scale");
+    Write(paths.vr_ini, vr.Serialize());
+    const auto scaled = w3vr::LoadConfiguration(paths, true);
+    Require(std::fabs(scaled.state.remaster_fsr_render_scale - 0.85f) < 0.0005f,
+        "Custom FSR render scale loads back as 0.85");
+    state.remaster_fsr_render_scale = 0.875f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0.875",
+        "Custom 3-decimal FSR render scale preserves 0.875");
+    state.remaster_fsr_render_scale = 0.25f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0.500",
+        "FSR render scale below 0.50 clamps to 0.500");
+    state.remaster_fsr_render_scale = 0.0f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0",
+        "FSR render scale 0 writes 0 (game preset)");
+    Write(paths.vr_ini, vr.Serialize());
+    Require(w3vr::LoadConfiguration(paths, true).state.remaster_fsr_render_scale == 0.0f,
+        "FSR render scale 0 loads back as 0.0f");
     auto fixture = w3vr::IniDocument::Load(paths.game_settings, error);
     Require(fixture.has_value(), "game fixture load failed");
     fixture->Set("PostProcess", "FSR2Quality", "3");

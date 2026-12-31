@@ -88,6 +88,7 @@ enum ControlId {
     IdHudControllerLocked,
     IdFastMovementTransitions,
     IdRemasterAa,
+    IdRemasterFsrScale,
     IdCinemaFullVr,
     IdSteadyIcons,
     IdDiagnosticLogging,
@@ -136,6 +137,7 @@ struct App {
     std::string custom_recenter_key;
     std::string custom_first_person_toggle_key;
     float custom_spectator_fov{-1.0f};
+    float custom_remaster_fsr_render_scale{-1.0f};
     // Detected from witcher3.exe; PDAFWPlugin.dll is optional (not shipped).
     w3vr::GameEdition edition{w3vr::GameEdition::Unknown};
     bool afw_plugin_present{};
@@ -169,6 +171,22 @@ constexpr std::array<const wchar_t*, 8> kSpectatorFovLabels{
 int SpectatorFovIndex(float fov) {
     for (size_t i = 0; i < kSpectatorFovValues.size(); ++i) {
         if (std::fabs(fov - kSpectatorFovValues[i]) < 0.25f) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+constexpr std::array<float, 10> kRemasterFsrScaleValues{
+    0.0f, 1.00f, 0.95f, 0.90f, 0.85f, 0.80f, 0.75f, 0.70f, 0.60f, 0.55f};
+constexpr std::array<const wchar_t*, 10> kRemasterFsrScaleLabels{
+    L"Game preset", L"100%", L"95%", L"90%", L"85%", L"80%",
+    L"75%", L"70%", L"60%", L"55%"};
+
+int RemasterFsrScaleIndex(float scale) {
+    if (scale <= 0.0f) return 0;
+    for (size_t i = 1; i < kRemasterFsrScaleValues.size(); ++i) {
+        if (std::fabs(scale - kRemasterFsrScaleValues[i]) < 0.0005f) {
             return static_cast<int>(i);
         }
     }
@@ -420,6 +438,19 @@ void UpdateOfxrControls() {
     EnableWindow(Item(IdOptiLog), optiscaler_selected);
 }
 
+void UpdateRemasterFsrScaleControl() {
+    const auto remaster_aa = SendMessageW(
+        Item(IdRemasterAa), CB_GETCURSEL, 0, 0);
+    const int selected_mode = static_cast<int>(
+        SendMessageW(Item(IdMode), CB_GETCURSEL, 0, 0));
+    const bool stereo = selected_mode >= 0 &&
+        selected_mode < static_cast<int>(RenderMode::Count) &&
+        static_cast<RenderMode>(selected_mode) != RenderMode::MonoNone &&
+        static_cast<RenderMode>(selected_mode) != RenderMode::MonoDlss;
+    EnableWindow(Item(IdRemasterFsrScale),
+        Remastered() && stereo && remaster_aa == 1);
+}
+
 void UpdateModeControls() {
     const int selected = static_cast<int>(SendMessageW(Item(IdMode), CB_GETCURSEL, 0, 0));
     const bool selected_valid = selected >= 0 &&
@@ -446,6 +477,7 @@ void UpdateModeControls() {
     }
     EnableWindow(Item(IdPresentationScale), TRUE);
     UpdateOfxrControls();
+    UpdateRemasterFsrScaleControl();
     UpdateTrackLabels();
 }
 
@@ -706,6 +738,14 @@ bool CaptureState(LauncherState& state, std::wstring& error,
         Item(IdRemasterAa), CB_GETCURSEL, 0, 0);
     state.fsr_per_eye = state.remastered && remaster_aa == 1;
     state.dlss_per_eye = state.remastered && remaster_aa == 2;
+    const int fsr_scale_index = static_cast<int>(SendMessageW(
+        Item(IdRemasterFsrScale), CB_GETCURSEL, 0, 0));
+    state.remaster_fsr_render_scale =
+        fsr_scale_index >= 0 &&
+        fsr_scale_index < static_cast<int>(kRemasterFsrScaleValues.size())
+        ? kRemasterFsrScaleValues[static_cast<size_t>(fsr_scale_index)]
+        : (g_app.custom_remaster_fsr_render_scale > 0.0f
+            ? g_app.custom_remaster_fsr_render_scale : 0.0f);
     if (const auto reason = w3vr::RenderModeUnavailableReason(
             state, g_app.afw_plugin_present);
         !reason.empty()) {
@@ -1300,6 +1340,9 @@ void RestoreLauncherDefaults() {
         defaults.fast_movement_transitions ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdRemasterAa), CB_SETCURSEL,
         defaults.dlss_per_eye ? 2 : (defaults.fsr_per_eye ? 1 : 0), 0);
+    SendMessageW(Item(IdRemasterFsrScale), CB_SETCURSEL,
+        std::max(0, RemasterFsrScaleIndex(defaults.remaster_fsr_render_scale)), 0);
+    UpdateRemasterFsrScaleControl();
     SendMessageW(Item(IdCinemaFullVr), BM_SETCHECK,
         defaults.cinema_full_vr ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdSteadyIcons), BM_SETCHECK,
@@ -1461,6 +1504,11 @@ void PopulateControls() {
     ComboAdd(remaster_aa, L"FXAA (5.x)");
     ComboAdd(remaster_aa, L"FSR per eye (5.x)");
     ComboAdd(remaster_aa, L"DLSS per eye (5.x)");
+
+    HWND remaster_fsr_scale = Item(IdRemasterFsrScale);
+    for (const wchar_t* label : kRemasterFsrScaleLabels) {
+        ComboAdd(remaster_fsr_scale, label);
+    }
 
     HWND spectator_eye = Item(IdSpectatorEye);
     ComboAdd(spectator_eye, L"Left");
@@ -1629,6 +1677,20 @@ void PopulateControls() {
         loaded.state.dlss_per_eye ? 2 : (loaded.state.fsr_per_eye ? 1 : 0), 0);
     // Per-eye FSR and DLSS exist on Remastered 5.x only.
     EnableWindow(Item(IdRemasterAa), Remastered());
+    int fsr_scale_index = RemasterFsrScaleIndex(
+        loaded.state.remaster_fsr_render_scale);
+    if (fsr_scale_index < 0) {
+        g_app.custom_remaster_fsr_render_scale =
+            loaded.state.remaster_fsr_render_scale;
+        const std::wstring label =
+            std::to_wstring(static_cast<int>(std::lround(
+                loaded.state.remaster_fsr_render_scale * 100.0f))) +
+            L"% (INI)";
+        ComboAdd(remaster_fsr_scale, label.c_str());
+        fsr_scale_index = static_cast<int>(kRemasterFsrScaleValues.size());
+    }
+    SendMessageW(remaster_fsr_scale, CB_SETCURSEL, fsr_scale_index, 0);
+    UpdateRemasterFsrScaleControl();
     SendMessageW(Item(IdCinemaFullVr), BM_SETCHECK,
         loaded.state.cinema_full_vr ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(Item(IdSteadyIcons), BM_SETCHECK,
@@ -1725,33 +1787,37 @@ void CreateInterface(HWND window) {
     SendMessageW(g_app.tooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
 
     AddTooltip(AddControl(L"BUTTON", L"Startup rendering", BS_GROUPBOX,
-        20, 18, 560, 142),
+        20, 18, 560, 146),
         L"Select the render route, headset render resolution, DLSS quality, OptiScaler, and the optional process-scoped OFXR frame-generation bridge.");
     AddTooltips(
         L"AER + AFW uses PureDark AFW to generate the missing eye from alternating real eyes. Stereo renders both eyes. Mono uses one clean cyclopean producer for both headset views, without eye separation, stereo tick locks, or AFW.",
-        {AddLabel(L"Render mode", 38, 40, 95, 22),
-         AddCombo(135, 36, 230, IdMode)});
+        {AddLabel(L"Render mode", 38, 38, 95, 22),
+         AddCombo(135, 34, 230, IdMode)});
     AddTooltips(
         L"Select DLAA or the DLSS quality/performance preset. This control is available only for DLSS render modes.",
-        {AddLabel(L"DLSS preset", 375, 40, 82, 22),
-         AddCombo(458, 36, 100, IdDlssQuality)});
+        {AddLabel(L"DLSS preset", 375, 38, 82, 22),
+         AddCombo(458, 34, 100, IdDlssQuality)});
     AddTooltips(
         L"AUTO queries the active OpenXR runtime immediately before saving or launching and applies its exact recommended per-eye resolution. Disable AUTO to use the Quest 3 presets or a custom resolution.",
-        {AddLabel(L"Resolution", 38, 80, 95, 22),
-         AddCombo(135, 76, 160, IdResolution),
+        {AddLabel(L"Resolution", 38, 70, 95, 22),
+         AddCombo(135, 66, 160, IdResolution),
          AddControl(L"BUTTON", L"AUTO", BS_AUTOCHECKBOX | WS_TABSTOP,
-             304, 76, 66, 25, IdResolutionAuto),
+             304, 66, 66, 25, IdResolutionAuto),
          AddControl(L"EDIT", L"", WS_BORDER | ES_NUMBER | ES_CENTER |
-             WS_TABSTOP, 378, 76, 70, 25, IdWidth, WS_EX_CLIENTEDGE),
-         AddLabel(L"x", 451, 80, 12, 22, 0, SS_CENTER),
+             WS_TABSTOP, 378, 66, 70, 25, IdWidth, WS_EX_CLIENTEDGE),
+         AddLabel(L"x", 451, 70, 12, 22, 0, SS_CENTER),
          AddControl(L"EDIT", L"", WS_BORDER | ES_NUMBER | ES_CENTER |
-             WS_TABSTOP, 466, 76, 70, 25, IdHeight, WS_EX_CLIENTEDGE)});
+             WS_TABSTOP, 466, 66, 70, 25, IdHeight, WS_EX_CLIENTEDGE)});
     AddTooltips(
         L"Select Off, OptiScaler, ReShade or both. OptiScaler requires a DLSS render route and uses the custom VR build. Only the NVIDIA NR DLL is required in the DLSS5 reference.",
-        {AddLabel(L"Integration", 38, 116, 95, 22),
-         AddCombo(135, 108, 230, IdIntegrationMode)});
-    AddTooltip(AddCombo(375, 108, 183, IdRemasterAa),
+        {AddLabel(L"Integration", 38, 102, 95, 22),
+         AddCombo(135, 98, 230, IdIntegrationMode)});
+    AddTooltip(AddCombo(375, 98, 183, IdRemasterAa),
         L"Remastered 5.x only: anti-aliasing. FXAA: the game's FXAA. FSR per eye: the game's FSR with one FSR history per eye so the eyes do not ghost into each other; smoother edges, slightly softer image, up to about 180 MB more VRAM. DLSS per eye: the same with the game's DLSS, NVIDIA GPUs only (other GPUs fall back to the game's FSR with one shared history, which ghosts). The quality preset is set in the game's graphics menu.");
+    AddTooltips(
+        L"Remastered 5.x Stereo only (when FSR per eye is selected): sets the internal FSR render scale while keeping the OpenXR/headset output and HUD at 100% resolution. When active, this overrides the in-game FSR quality preset (FidelityFX loader / FSR 3.1+ path; GPUs on the built-in FSR 2 path keep the game preset). Game preset leaves the in-game setting unchanged.",
+        {AddLabel(L"FSR Scale (5.x)", 304, 134, 106, 22),
+         AddCombo(412, 130, 146, IdRemasterFsrScale)});
     AddTooltip(AddControl(L"BUTTON", L"Comfort and interface", BS_GROUPBOX,
         20, 174, 560, 448),
         L"Tune headset presentation, HUD, cinema framing, and comfort options. Hover any setting name or control for details.");
@@ -2101,6 +2167,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wparam, LPARA
         if ((id == IdIntegrationMode || id == IdOfxrBridge) &&
             notification == CBN_SELCHANGE) {
             UpdateOfxrControls();
+        }
+        if (id == IdRemasterAa && notification == CBN_SELCHANGE) {
+            UpdateRemasterFsrScaleControl();
         }
         if (id == IdFirstPersonGamepadHeadFollow && notification == BN_CLICKED) {
             UpdateFirstPersonControls();

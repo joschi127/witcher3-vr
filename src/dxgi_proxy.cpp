@@ -53,6 +53,7 @@
 #include "rt_ingress_join.h"
 #include "thread_stack_sampler.h"
 #include "shadow_cascade_authority_policy.h"
+#include "remaster_fsr_render_scale_policy.h"
 #include "smoke_eye_authority_policy.h"
 #include "spectator_view_policy.h"
 #include "cinema_transition_policy.h"
@@ -704,6 +705,10 @@ struct Config {
     // temporal_backend; the per-eye motion record follows
     // remaster_dlss_per_eye_motion as it does for DLSS.
     bool remaster_fsr_per_eye{};
+    // 5.01+ only: [engine] remaster_fsr_render_scale overrides the internal
+    // FSR render scale (0 = off / game preset unchanged; when > 0, clamped to
+    // [0.50, 1.00]). Keeps OpenXR output and HUD at 100% resolution.
+    float remaster_fsr_render_scale{0.0f};
     // 5.01 per-eye FSR/DLSS: restart both eye histories on a Full VR camera
     // cut, as the 4.04 TAAU route does; the game's own reset is not reliable
     // once the mod drives the cutscene camera.
@@ -1032,6 +1037,12 @@ bool remaster_engine_fsr_per_eye_running();
 bool remaster_engine_fsr_stereo_active() {
     return g_config.remaster_fsr_per_eye && g_config.openxr_enabled &&
         g_config.openxr_mode == 3;
+}
+
+bool remaster_fsr_render_scale_active() {
+    return remaster_engine_fsr_stereo_active() &&
+        w3vr::remaster_fsr_render_scale::is_override_active(
+            g_config.remaster_fsr_render_scale);
 }
 
 // Eyes (bit 0 left, bit 1 right) whose per-eye DLSS history must restart
@@ -17575,14 +17586,20 @@ void load_config() {
         // temporal backend; FSR is the game's choice (AAMode 5). Default on
         // (this fork): without FSR in the game the hooks pass through.
         g_config.remaster_fsr_per_eye = false;
+        g_config.remaster_fsr_render_scale = 0.0f;
         if (w3vr::game_build::is_remaster(running_game_build())) {
             g_config.remaster_fsr_per_eye =
                 read_ini_bool("engine", "remaster_fsr_per_eye", true);
+            g_config.remaster_fsr_render_scale =
+                w3vr::remaster_fsr_render_scale::normalize_render_scale(
+                    read_ini_float("engine", "remaster_fsr_render_scale", 0.0f));
             if (g_config.remaster_fsr_per_eye) {
                 g_config.remaster_dlss_per_eye_motion = read_ini_bool(
                     "engine", "remaster_dlss_per_eye_motion", true);
-                log_line("FSR per-eye contexts requested on 5.01: per_eye_motion=%d",
-                    g_config.remaster_dlss_per_eye_motion ? 1 : 0);
+                log_line("FSR per-eye contexts requested on 5.01: per_eye_motion=%d "
+                    "render_scale=%.2f",
+                    g_config.remaster_dlss_per_eye_motion ? 1 : 0,
+                    g_config.remaster_fsr_render_scale);
             }
         }
         // [FIX:REMASTER-DLSS-SUBMITTED-HUD-JOIN 1/2] With the game's DLSS the
@@ -47770,6 +47787,8 @@ std::atomic<uint64_t> g_remaster_fsr_last_tagged_present{UINT64_MAX};
 std::atomic<uint32_t> g_remaster_fsr_log_count{};
 std::atomic<uint32_t> g_remaster_fsr_reset_log_count{};
 std::atomic<uint8_t> g_remaster_fsr_first_eye_logged{};
+std::atomic<uint64_t> g_remaster_fsr_query_calls{};
+std::atomic<uint64_t> g_remaster_fsr_query_overrides{};
 
 bool remaster_engine_fsr_per_eye_running() {
     const uint64_t last =
@@ -47880,6 +47899,16 @@ ffxReturnCode_t hook_ffx_destroy_context(
         g_remaster_fsr_guards_stale.store(true, std::memory_order_release);
         log_line("FSR per-eye: game context %p destroyed (result=%u), twin "
             "destroyed (result=%u)", game, result, twin_result);
+        const uint64_t query_overrides =
+            g_remaster_fsr_query_overrides.load(std::memory_order_relaxed);
+        if (remaster_fsr_render_scale_active() || query_overrides > 0) {
+            log_line("FSR render scale query summary on destroy: scale=%.2f "
+                "total_queries=%llu overrides=%llu",
+                g_config.remaster_fsr_render_scale,
+                static_cast<unsigned long long>(
+                    g_remaster_fsr_query_calls.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(query_overrides));
+        }
     }
     return result;
 }
@@ -47892,6 +47921,87 @@ ffxReturnCode_t hook_ffx_configure(
     if (twin != nullptr) {
         ffxContext copy = twin;
         g_ffx_configure(&copy, desc);
+    }
+    return result;
+}
+
+ffxReturnCode_t hook_ffx_query(
+    ffxContext* context, ffxQueryDescHeader* header) {
+    const ffxReturnCode_t result = g_ffx_query(context, header);
+    if (result != FFX_API_RETURN_OK || header == nullptr ||
+        !remaster_fsr_render_scale_active()) {
+        return result;
+    }
+    const float scale = g_config.remaster_fsr_render_scale;
+    if (header->type ==
+        FFX_API_QUERY_DESC_TYPE_UPSCALE_GETUPSCALERATIOFROMQUALITYMODE) {
+        // 5.02 currently queries render resolution rather than upscale ratio,
+        // but keep the ratio hook for FidelityFX loader parity across builds.
+        const uint64_t total_calls =
+            g_remaster_fsr_query_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+        auto* desc =
+            reinterpret_cast<ffxQueryDescUpscaleGetUpscaleRatioFromQualityMode*>(
+                header);
+        if (desc->pOutUpscaleRatio == nullptr) {
+            return result;
+        }
+        const float orig_ratio = *desc->pOutUpscaleRatio;
+        const float override_ratio =
+            w3vr::remaster_fsr_render_scale::upscale_ratio_from_scale(scale);
+        *desc->pOutUpscaleRatio = override_ratio;
+        const uint64_t override_calls =
+            g_remaster_fsr_query_overrides.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        if (override_calls <= 8 ||
+            (g_config.logging_enabled && (override_calls % 600) == 0)) {
+            log_line("FSR render scale query type=0x%llX (ratio) quality=%u "
+                "ratio=%.3f->%.3f (scale=%.3f) overrides=%llu size_queries=%llu",
+                static_cast<unsigned long long>(header->type),
+                desc->qualityMode, orig_ratio, override_ratio, scale,
+                static_cast<unsigned long long>(override_calls),
+                static_cast<unsigned long long>(total_calls));
+        }
+    } else if (header->type ==
+        FFX_API_QUERY_DESC_TYPE_UPSCALE_GETRENDERRESOLUTIONFROMQUALITYMODE) {
+        const uint64_t total_calls =
+            g_remaster_fsr_query_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+        auto* desc =
+            reinterpret_cast<ffxQueryDescUpscaleGetRenderResolutionFromQualityMode*>(
+                header);
+        if (desc->pOutRenderWidth == nullptr &&
+            desc->pOutRenderHeight == nullptr) {
+            return result;
+        }
+        const uint32_t orig_w =
+            desc->pOutRenderWidth != nullptr ? *desc->pOutRenderWidth : 0u;
+        const uint32_t orig_h =
+            desc->pOutRenderHeight != nullptr ? *desc->pOutRenderHeight : 0u;
+        const uint32_t new_w =
+            w3vr::remaster_fsr_render_scale::scaled_even_dimension(
+                desc->displayWidth, scale);
+        const uint32_t new_h =
+            w3vr::remaster_fsr_render_scale::scaled_even_dimension(
+                desc->displayHeight, scale);
+        if (desc->pOutRenderWidth != nullptr) {
+            *desc->pOutRenderWidth = new_w;
+        }
+        if (desc->pOutRenderHeight != nullptr) {
+            *desc->pOutRenderHeight = new_h;
+        }
+        const uint64_t override_calls =
+            g_remaster_fsr_query_overrides.fetch_add(
+                1, std::memory_order_relaxed) + 1;
+        if (override_calls <= 8 ||
+            (g_config.logging_enabled && (override_calls % 600) == 0)) {
+            log_line("FSR render scale query type=0x%llX (resolution) quality=%u "
+                "display=%ux%u render=%ux%u->%ux%u (scale=%.2f) overrides=%llu "
+                "total_queries=%llu",
+                static_cast<unsigned long long>(header->type),
+                desc->qualityMode, desc->displayWidth, desc->displayHeight,
+                orig_w, orig_h, new_w, new_h, scale,
+                static_cast<unsigned long long>(override_calls),
+                static_cast<unsigned long long>(total_calls));
+        }
     }
     return result;
 }
@@ -48443,8 +48553,6 @@ void install_remaster_engine_fsr_hooks() {
         log_line("FSR per-eye disabled: %s is not loaded", kLoader);
         return;
     }
-    g_ffx_query = reinterpret_cast<PfnFfxQuery>(
-        GetProcAddress(loader, "ffxQuery"));
     struct ImportSpec {
         const char* name;
         void* detour;
@@ -48458,6 +48566,8 @@ void install_remaster_engine_fsr_hooks() {
             reinterpret_cast<void**>(&g_ffx_destroy_context), nullptr},
         {"ffxConfigure", reinterpret_cast<void*>(&hook_ffx_configure),
             reinterpret_cast<void**>(&g_ffx_configure), nullptr},
+        {"ffxQuery", reinterpret_cast<void*>(&hook_ffx_query),
+            reinterpret_cast<void**>(&g_ffx_query), nullptr},
     };
     for (auto& import : imports) {
         import.slot = find_exe_import_slot(kLoader, import.name);
@@ -48500,8 +48610,9 @@ void install_remaster_engine_fsr_hooks() {
         return;
     }
     log_line("FSR per-eye hooked: right-eye twin context per game upscale "
-        "context, per-eye resets, per_eye_motion=%d",
-        g_config.remaster_dlss_per_eye_motion ? 1 : 0);
+        "context, per-eye resets, per_eye_motion=%d render_scale=%.2f",
+        g_config.remaster_dlss_per_eye_motion ? 1 : 0,
+        g_config.remaster_fsr_render_scale);
     if (builtin_off == nullptr) {
         log_line("FSR per-eye: built-in FSR2 path armed (flag %p, %zu right-eye "
             "history targets)", g_engine_fsr_builtin_flag,
