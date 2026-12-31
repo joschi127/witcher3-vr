@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include "../src/remaster_drs_policy.h"
 #include "../src/remaster_fsr_render_scale_policy.h"
 
 #include <Windows.h>
@@ -1612,6 +1613,13 @@ LoadResult LoadConfiguration(const ConfigPaths& paths, bool remastered) {
     result.state.remaster_fsr_render_scale =
         remaster_fsr_render_scale::normalize_render_scale(
             ReadFloat(*vr, "engine", "remaster_fsr_render_scale", 0.0f));
+    const auto fsr_scale_range = remaster_drs::normalize_range(
+        ReadFloat(*vr, "engine", "remaster_fsr_render_scale_min", 0.0f),
+        ReadFloat(*vr, "engine", "remaster_fsr_render_scale_max", 1.0f));
+    if (fsr_scale_range.enabled()) {
+        result.state.remaster_fsr_render_scale_min = fsr_scale_range.min_scale;
+        result.state.remaster_fsr_render_scale_max = fsr_scale_range.max_scale;
+    }
     if (remastered && backend == "dlss") backend = "none";
     const int launcher_xr_mode = legacy_aer_mode
         ? 3
@@ -1980,8 +1988,26 @@ bool BuildUpdatedDocuments(const ConfigPaths& paths, const LauncherState& state,
         }
         vr_ini.Set("engine", "remaster_fsr_per_eye",
             state.fsr_per_eye && !state.dlss_per_eye ? "1" : "0");
+        const auto fsr_scale_range = remaster_drs::normalize_range(
+            state.remaster_fsr_render_scale_min, state.remaster_fsr_render_scale_max);
+        const bool fsr_dynamic_range = fsr_scale_range.enabled();
+        // The DLL uses the range only with FSR per eye in a Stereo mode. The
+        // INI keeps the choice for the other modes, like the fixed scale.
+        const bool fsr_dynamic = fsr_dynamic_range && state.fsr_per_eye &&
+            !state.dlss_per_eye && ModeUsesStereo(state.mode);
         vr_ini.Set("engine", "remaster_fsr_render_scale",
-            FormatFsrRenderScale(state.remaster_fsr_render_scale));
+            fsr_dynamic_range ? "0" : FormatFsrRenderScale(state.remaster_fsr_render_scale));
+        vr_ini.Set("engine", "remaster_fsr_render_scale_min",
+            fsr_dynamic_range ? FloatString(fsr_scale_range.min_scale) : "0");
+        vr_ini.Set("engine", "remaster_fsr_render_scale_max",
+            FloatString(fsr_dynamic_range ? fsr_scale_range.max_scale : 1.0f));
+        // Dynamic FSR runs on the game's own dynamic resolution, which the
+        // mod switches on while the game runs; the game may save that. Left
+        // on without the mod's control it would size each eye separately and
+        // ignore the fixed scale.
+        if (!fsr_dynamic && ReadBool(game_settings, "Rendering/DRS", "Enable", false)) {
+            game_settings.Set("Rendering/DRS", "Enable", "false");
+        }
         // On 5.x the mod keeps the No-AA transport and gives the game's own
         // DLSS one history per eye when temporal_backend is dlss.
         vr_ini.Set("engine", "temporal_backend",
@@ -2343,6 +2369,10 @@ bool ConfigureRemasteredGameSettingsForVr(
         {"PostProcess", "EnableDLSSRR", "false"},
         {"Rendering", "AllowDLSSRR", "false"},
         {"Rendering", "AllowDLSS", "false"},
+        // The game's own dynamic resolution. The mod's dynamic FSR switches it on
+        // while the game runs, and the game may save that; without the mod's
+        // control it would size each eye separately.
+        {"Rendering/DRS", "Enable", "false"},
         // Frame generation and low-latency modes.
         {"PostProcess", "FSRFramegen", "0"},
         {"PostProcess", "XessFrameGeneration", "false"},

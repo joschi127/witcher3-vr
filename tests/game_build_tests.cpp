@@ -280,6 +280,48 @@ int main() {
                         addresses::at(build, addresses::kStreamlineWineGate).bytes.bytes
                             [addresses::kStreamlineWineGateJumpOffset] == 0x75),
                 "the Streamline Wine gate bypass patches a jne");
+            // Dynamic resolution: the site bytes name exactly the globals in
+            // the value table, and the frame builder's call reaches UpdateDrs.
+            const auto drs_sites = addresses::at(build, addresses::kDrsCode);
+            require(drs_sites.count == addresses::kDrsSiteCount,
+                "the dynamic-resolution site list is complete");
+            bool drs_value_seen[static_cast<size_t>(addresses::Value::Count)]{};
+            for (const auto& reference : addresses::kDrsGlobalReferences) {
+                const bool own_bytes = reference.site == addresses::kDrsSiteCount;
+                const uintptr_t site_rva = own_bytes
+                    ? addresses::rva(build, Function::UpdateDrs)
+                    : drs_sites.sites[reference.site].rva;
+                const auto bytes = own_bytes
+                    ? addresses::signature(build, Function::UpdateDrs)
+                    : drs_sites.sites[reference.site].bytes;
+                require(reference.displacement + sizeof(int32_t) <= reference.instruction_end &&
+                        reference.instruction_end <= bytes.size,
+                    "a dynamic-resolution reference lies inside its site");
+                int32_t displacement{};
+                std::memcpy(&displacement, bytes.bytes + reference.displacement,
+                    sizeof(displacement));
+                require(static_cast<uintptr_t>(static_cast<int64_t>(
+                            site_rva + reference.instruction_end) + displacement) ==
+                        value(reference.value),
+                    "a dynamic-resolution site names the global of the value table");
+                drs_value_seen[static_cast<size_t>(reference.value)] = true;
+                require(addresses::value(Build::NextGen404, reference.value) == 0,
+                    "4.04 has no dynamic-resolution globals");
+            }
+            for (size_t i = static_cast<size_t>(addresses::Value::DrsEnable);
+                 i <= static_cast<size_t>(addresses::Value::DrsAntiAliasingType); ++i) {
+                require(drs_value_seen[i], "every dynamic-resolution global is decoded from code");
+            }
+            const auto& drs_call = drs_sites.sites[addresses::kDrsSiteCall];
+            require(call_target(addresses::Signature{drs_call.bytes.bytes, 5},
+                        drs_call.rva + 5) == addresses::rva(build, Function::UpdateDrs) &&
+                    addresses::rva(Build::NextGen404, Function::UpdateDrs) == 0,
+                "the frame builder's call reaches UpdateDrs, 5.x only");
+            require(addresses::known_gap(build, "DrsHistoryReset") ==
+                        (build != Build::Remaster502) &&
+                    (addresses::at(build, addresses::kDrsHistoryReset).rva != 0) ==
+                        (build == Build::Remaster502),
+                "the history flag is repeated for the second eye on 5.02 only");
         }
         require(identify(kRemaster502.time_date_stamp, kRemaster502.size_of_image) ==
                     Build::Remaster502 &&

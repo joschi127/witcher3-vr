@@ -1,4 +1,5 @@
 #include "config.h"
+#include "fsr_scale_choices.h"
 #include "ofxr_launch_environment.h"
 #include "openxr_resolution.h"
 #include "resources.h"
@@ -137,7 +138,10 @@ struct App {
     std::string custom_recenter_key;
     std::string custom_first_person_toggle_key;
     float custom_spectator_fov{-1.0f};
-    float custom_remaster_fsr_render_scale{-1.0f};
+    // FSR scale values from the INI that are not one of the offered choices.
+    float custom_remaster_fsr_render_scale{};
+    float custom_remaster_fsr_render_scale_min{};
+    float custom_remaster_fsr_render_scale_max{1.0f};
     // Detected from witcher3.exe; PDAFWPlugin.dll is optional (not shipped).
     w3vr::GameEdition edition{w3vr::GameEdition::Unknown};
     bool afw_plugin_present{};
@@ -177,20 +181,9 @@ int SpectatorFovIndex(float fov) {
     return -1;
 }
 
-constexpr std::array<float, 10> kRemasterFsrScaleValues{
-    0.0f, 1.00f, 0.95f, 0.90f, 0.85f, 0.80f, 0.75f, 0.70f, 0.60f, 0.55f};
-constexpr std::array<const wchar_t*, 10> kRemasterFsrScaleLabels{
-    L"Game preset", L"100% (Native AA)", L"95%", L"90%", L"85%", L"80%",
-    L"75%", L"70%", L"60%", L"55%"};
-
-int RemasterFsrScaleIndex(float scale) {
-    if (scale <= 0.0f) return 0;
-    for (size_t i = 1; i < kRemasterFsrScaleValues.size(); ++i) {
-        if (std::fabs(scale - kRemasterFsrScaleValues[i]) < 0.0005f) {
-            return static_cast<int>(i);
-        }
-    }
-    return -1;
+int RemasterFsrScaleIndex(const LauncherState& state) {
+    return w3vr::FsrScaleChoiceIndex(state.remaster_fsr_render_scale,
+        state.remaster_fsr_render_scale_min, state.remaster_fsr_render_scale_max);
 }
 
 template <size_t N>
@@ -740,12 +733,18 @@ bool CaptureState(LauncherState& state, std::wstring& error,
     state.dlss_per_eye = state.remastered && remaster_aa == 2;
     const int fsr_scale_index = static_cast<int>(SendMessageW(
         Item(IdRemasterFsrScale), CB_GETCURSEL, 0, 0));
-    state.remaster_fsr_render_scale =
-        fsr_scale_index >= 0 &&
-        fsr_scale_index < static_cast<int>(kRemasterFsrScaleValues.size())
-        ? kRemasterFsrScaleValues[static_cast<size_t>(fsr_scale_index)]
-        : (g_app.custom_remaster_fsr_render_scale > 0.0f
-            ? g_app.custom_remaster_fsr_render_scale : 0.0f);
+    if (fsr_scale_index >= 0 &&
+        fsr_scale_index < static_cast<int>(w3vr::kFsrScaleChoices.size())) {
+        const auto& choice =
+            w3vr::kFsrScaleChoices[static_cast<size_t>(fsr_scale_index)];
+        state.remaster_fsr_render_scale = choice.fixed_scale;
+        state.remaster_fsr_render_scale_min = choice.dynamic_min;
+        state.remaster_fsr_render_scale_max = 1.0f;
+    } else {
+        state.remaster_fsr_render_scale = g_app.custom_remaster_fsr_render_scale;
+        state.remaster_fsr_render_scale_min = g_app.custom_remaster_fsr_render_scale_min;
+        state.remaster_fsr_render_scale_max = g_app.custom_remaster_fsr_render_scale_max;
+    }
     if (const auto reason = w3vr::RenderModeUnavailableReason(
             state, g_app.afw_plugin_present);
         !reason.empty()) {
@@ -1341,7 +1340,7 @@ void RestoreLauncherDefaults() {
     SendMessageW(Item(IdRemasterAa), CB_SETCURSEL,
         defaults.dlss_per_eye ? 2 : (defaults.fsr_per_eye ? 1 : 0), 0);
     SendMessageW(Item(IdRemasterFsrScale), CB_SETCURSEL,
-        std::max(0, RemasterFsrScaleIndex(defaults.remaster_fsr_render_scale)), 0);
+        std::max(0, RemasterFsrScaleIndex(defaults)), 0);
     UpdateRemasterFsrScaleControl();
     SendMessageW(Item(IdCinemaFullVr), BM_SETCHECK,
         defaults.cinema_full_vr ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1506,8 +1505,8 @@ void PopulateControls() {
     ComboAdd(remaster_aa, L"DLSS per eye (5.x)");
 
     HWND remaster_fsr_scale = Item(IdRemasterFsrScale);
-    for (const wchar_t* label : kRemasterFsrScaleLabels) {
-        ComboAdd(remaster_fsr_scale, label);
+    for (const auto& choice : w3vr::kFsrScaleChoices) {
+        ComboAdd(remaster_fsr_scale, choice.label);
     }
 
     HWND spectator_eye = Item(IdSpectatorEye);
@@ -1677,17 +1676,20 @@ void PopulateControls() {
         loaded.state.dlss_per_eye ? 2 : (loaded.state.fsr_per_eye ? 1 : 0), 0);
     // Per-eye FSR and DLSS exist on Remastered 5.x only.
     EnableWindow(Item(IdRemasterAa), Remastered());
-    int fsr_scale_index = RemasterFsrScaleIndex(
-        loaded.state.remaster_fsr_render_scale);
+    int fsr_scale_index = RemasterFsrScaleIndex(loaded.state);
     if (fsr_scale_index < 0) {
         g_app.custom_remaster_fsr_render_scale =
             loaded.state.remaster_fsr_render_scale;
-        const std::wstring label =
-            std::to_wstring(static_cast<int>(std::lround(
-                loaded.state.remaster_fsr_render_scale * 100.0f))) +
-            L"% (INI)";
+        g_app.custom_remaster_fsr_render_scale_min =
+            loaded.state.remaster_fsr_render_scale_min;
+        g_app.custom_remaster_fsr_render_scale_max =
+            loaded.state.remaster_fsr_render_scale_max;
+        const std::wstring label = w3vr::FsrScaleIniLabel(
+            loaded.state.remaster_fsr_render_scale,
+            loaded.state.remaster_fsr_render_scale_min,
+            loaded.state.remaster_fsr_render_scale_max);
         ComboAdd(remaster_fsr_scale, label.c_str());
-        fsr_scale_index = static_cast<int>(kRemasterFsrScaleValues.size());
+        fsr_scale_index = static_cast<int>(w3vr::kFsrScaleChoices.size());
     }
     SendMessageW(remaster_fsr_scale, CB_SETCURSEL, fsr_scale_index, 0);
     UpdateRemasterFsrScaleControl();
@@ -1815,9 +1817,9 @@ void CreateInterface(HWND window) {
     AddTooltip(AddCombo(375, 98, 183, IdRemasterAa),
         L"Remastered 5.x only: anti-aliasing. FXAA: the game's FXAA. FSR per eye: the game's FSR with one FSR history per eye so the eyes do not ghost into each other; smoother edges, slightly softer image, up to about 180 MB more VRAM. DLSS per eye: the same with the game's DLSS, NVIDIA GPUs only (other GPUs fall back to the game's FSR with one shared history, which ghosts). The quality preset is set in the game's graphics menu.");
     AddTooltips(
-        L"Remastered 5.x Stereo only (when FSR per eye is selected): sets the internal FSR render scale while keeping the OpenXR/headset output and HUD at 100% resolution. When active, this overrides the in-game FSR quality preset (FidelityFX loader / FSR 3.1+ path; GPUs on the built-in FSR 2 path keep the game preset). Game preset leaves the in-game setting unchanged.",
-        {AddLabel(L"FSR Scale (5.x)", 304, 134, 106, 22),
-         AddCombo(412, 130, 146, IdRemasterFsrScale)});
+        L"Remastered 5.x Stereo only (when FSR per eye is selected): sets the internal FSR render scale while keeping the OpenXR/headset output and HUD at 100% resolution. When active, this overrides the in-game FSR quality preset (FidelityFX loader / FSR 3.1+ path; GPUs on the built-in FSR 2 path keep the game preset). Dynamic: renders at 100% while the GPU keeps up with the headset's refresh rate, lowers the scale in 5% steps down to the given limit in demanding scenes, and raises it again after about two seconds of headroom; both eyes always use the same scale. Game preset leaves the in-game setting unchanged.",
+        {AddLabel(L"FSR Scale (5.x)", 264, 134, 106, 22),
+         AddCombo(375, 130, 183, IdRemasterFsrScale)});
     AddTooltip(AddControl(L"BUTTON", L"Comfort and interface", BS_GROUPBOX,
         20, 174, 560, 448),
         L"Tune headset presentation, HUD, cinema framing, and comfort options. Hover any setting name or control for details.");

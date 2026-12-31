@@ -43,6 +43,8 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 ## Untested
 
+- **Dynamic FSR** (`remaster_fsr_render_scale_min`, 2026-12-31): not run in the game yet on any
+  build; checked so far by unit tests and the address check only.
 - **5.01c in a headset** (headless null-HMD run passed). 5.02 was checked in the headset with FSR
   per eye (Quality and Native AA, 2026-12-14); longer 5.02 playthrough coverage is still in progress.
 - **DLSS under Proton on 5.02** (5.02 no longer blocks Streamline under Wine; the mod's bypass is

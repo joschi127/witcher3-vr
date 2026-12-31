@@ -336,6 +336,7 @@ Deleting `bin/x64_dx12/dxgi.dll` alone also switches the mod off: Proton loads t
 | `[engine] temporal_backend` | `dlss` or `none` | From `--aa` |
 | `[engine] remaster_fsr_per_eye` | `1` with `--aa fsr`, else `0` (5.01) | One FSR history per eye |
 | `[engine] remaster_fsr_render_scale` | `0.0` (disabled) | Optional 5.x FSR internal scale override (`0.50`–`1.00`, FidelityFX loader path only) |
+| `[engine] remaster_fsr_render_scale_min`, `_max` | `0.0` (disabled), `1.0` | Optional 5.x dynamic FSR scale between the two limits (same path); replaces the fixed scale |
 | `[engine] dlss_dlaa` | `0` | `1` only on 4.04 with `--dlss-quality 0` |
 | `[engine] menu_state_probe` | `1` | |
 | `[engine] camera_mode`, `close_camera_offset` | `1`, `-1.000` | `--near-view`; `--no-near-view` writes `camera_mode=0` |
@@ -396,7 +397,8 @@ start the game once and run `configure` again.
   while the game uses FSR (`AAMode=5`). On the FidelityFX loader path (FSR 3.1+),
   `[engine] remaster_fsr_render_scale` (`0.50`–`1.00`, `0.0` = game preset) overrides the internal
   render scale while keeping the OpenXR swapchain and HUD at 100%; the built-in FSR 2 path keeps the
-  in-game preset.
+  in-game preset. `remaster_fsr_render_scale_min` above `0` (for example `0.85`) makes the scale
+  dynamic up to `remaster_fsr_render_scale_max`; not tested under Proton.
 - **DLSS per eye** (NVIDIA; confirmed by a user on Windows, not tested under Proton in this
   repository). Each eye gets its own Streamline viewport, and with it its own DLSS history and
   motion-vector camera history. `configure --aa dlss` writes it. 5.01 has no TAAU and no AER mode.

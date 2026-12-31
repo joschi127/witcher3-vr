@@ -143,6 +143,11 @@ struct LauncherState {
     // Remastered 5.x only: internal FSR render scale override (0 = game preset;
     // when > 0, clamped to [0.50, 1.00]). Keeps OpenXR output and HUD at 100%.
     float remaster_fsr_render_scale{0.0f};
+    // Remastered 5.x only: dynamic FSR render scale between these limits; on
+    // when the minimum is above 0 and below the maximum. The fixed scale above
+    // is written as 0 then.
+    float remaster_fsr_render_scale_min{0.0f};
+    float remaster_fsr_render_scale_max{1.0f};
     // Remastered 5.x only, NVIDIA: the game's DLSS (AAMode 6) with one DLSS
     // history per eye ([engine] temporal_backend=dlss). Excludes fsr_per_eye.
     bool dlss_per_eye{};

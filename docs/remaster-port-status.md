@@ -1444,3 +1444,60 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
       mixed load (~2100 draws/eye, ~30k animated components, +1 ms CPU stage waits + 6.0–7.35 ms/eye
       GPU wait), much smoother than 100% Native AA.
 - Open: 5.01 and 4.04 headless regression runs.
+
+## 2026-12-31: Dynamic FSR (VR-DRS) on 5.x
+
+- The game has its own dynamic resolution (`[Rendering/DRS]`, off by default): about 57 sizes from 50%
+  to 100% per dimension, all created in advance, one picked per engine render, so per eye. A run with
+  it switched on in the settings and a fixed level (5.02, null runtime) created the FSR contexts of
+  both eyes with flags `0x68` (dynamic resolution), kept the shadow pair reuse (1176/1176) and had no
+  refused OpenXR frame.
+- `[engine] remaster_fsr_render_scale_min` above 0 and below `_max` turns the mod's control on. It
+  hooks `UpdateDrs` (addresses for 5.01, 5.01c and 5.02, each global decoded from code that is checked
+  at startup; 4.04 has none and is unchanged), switches the setting on before every frame builder
+  call (the FSR context takes its flags from it) and leaves the fixed `ffxQuery` scale out.
+- Both eyes of a pair get the same level: the first eye latches the scale. The minimum-size render
+  after a cut or settings change (mode 1) and the level restore after a menu (mode 3, saved level)
+  become normal renders, also outside eye pairs. Different levels within a pair are counted and logged.
+- 5.02 sets a history-reset flag (bit 2 at surfaces+0x398) only when the level changed, and the pass
+  clears it after the first eye; the mod sets it again for the second eye. 5.01 and 5.01c set it on
+  every render, so nothing is needed there.
+- Controller (`src/remaster_drs_policy.h`, independent of the upscaler): 5% steps; down after 3 pairs
+  above 86% of the display period or two steps after 2 pairs above 100%; up after 2 s below 74%. A
+  rise that has to be taken back within 10 s doubles that wait (up to 16 s). The period is the
+  shortest stable one OpenXR reported in the session (90 Hz if unknown), so a period doubled by
+  motion smoothing does not count as headroom; after switching the headset to a lower refresh rate
+  the shorter period stays until the next start. The range is limited to the engine's minimum size
+  once that is known (it rises for small outputs), so no step is without effect.
+- GPU time per pair: timestamps around every submission to the render queue, added up without the gaps
+  between them, so waiting for the compositor or a frame cap does not count. The engine presents once
+  per eye, so a timing window ends at the Present after the pair's second eye and holds the composite
+  of the previous pair plus both eyes. Windows without whole pairs of one scale (second eye missing,
+  scale changed) give no sample and are counted as `discarded` in the status line. Without timestamps
+  the scale stays at its maximum.
+- The timer covers the submissions to the render queue only. Not measured: other queues and the time
+  the render queue waits for async compute (counts as idle), ReShade's immediate list and the desktop
+  spectator copy. The 14% between the drop threshold (86%) and the full period is the reserve for
+  them; whether it is enough has to be checked against real frame times.
+- The built-in FSR 2 path keeps the game preset: its right-eye history targets were not checked
+  against a changing size.
+- Logging (`Dynamic FSR:` lines) with `logging_enabled=1`, `history_event_log=1` or the `[vrs]` census
+  log. `[debug] remaster_drs_test_step_pairs=N` changes the scale every N pairs for headless tests.
+- The game may save the switched-on setting; the launcher sets `[Rendering/DRS] Enable` back to false
+  unless dynamic FSR is selected with FSR per eye in Stereo. "Configure Settings for VR" and the Linux
+  tool write false as well.
+- Verified:
+  - Build, 104/104 CTest, address check with 0 failures on 5.01 (90/90), 5.01c (90/90) and 5.02
+    (100/100).
+  - Headless 5.02 (`openxr-null-runtime`, RX 7900 XTX):
+    - `DRS1` (`2140x1760`, `0.65-1.00`, `remaster_drs_test_step_pairs=60`): PASSED; `UpdateDrs`
+      verified (`0x1EB2DF0`), both FSR contexts created with `flags=0x68`, stepped live through 26+
+      changes (`2140x1760` down to `1372x1128` and back), `samples=1197`, `discarded=1`,
+      `eye_mismatches=0`, shadow pair reuse 1330/1330, 0 refused OpenXR frames.
+    - `DRS2` (`2676x2200`, `0.65-1.00`, real GPU-timestamp controller under load): PASSED; timer
+      measured `14.47 ms/pair` at 100% (consistent with earlier `14.85 ms/pair` unpaced benchmark)
+      and stepped down smoothly `1.00 -> 0.90 -> 0.80 -> 0.70 -> 0.65` within 24 pairs (`0.4 s`),
+      settling at `10.15 ms` avg (`91%` of `11.11 ms`), `samples=1198`, `discarded=1`,
+      `eye_mismatches=0`, shadow pair reuse 1930/1931, 0 refused OpenXR frames.
+- Open: headset session (visible steps, flicker, controller under Virtual Desktop pacing); menus,
+  loading, cutscenes and D3D12 debug layer; 5.01/5.01c and 4.04 headless regression runs.

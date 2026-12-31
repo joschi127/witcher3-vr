@@ -382,7 +382,9 @@ Temporary builds and large files go to `tmp/` (ignored), not into the source tre
     modes off (`XeLowLatency=false`, `[Viewport] AMDAntiLag=0`, `ReflexMode=0`), HDR off
     (`[Visuals] HdrEnabled=false`), editor preset detection off
     (`[Rendering] ShouldDetectEditorGraphicsPreset=false`), the game's DLSS off unless DLSS per eye
-    is chosen (`[Rendering] AllowDLSS=false`), no V-Sync or frame limit
+    is chosen (`[Rendering] AllowDLSS=false`), the game's own dynamic resolution off
+    (`[Rendering/DRS] Enable=false`; the mod's dynamic FSR switches it on at runtime and the game may
+    save that, but without the mod's control it would size each eye separately), no V-Sync or frame limit
     (`[Viewport] VSync=false`, `[Engine] LimitFPS=0`; the OpenXR runtime paces the frames).
   - Close exploration and combat cameras, as on 4.04 (`[Gameplay]
     EnableAlternateExplorationCamera=1`, `EnableAlternateCombatCamera=1`): the 5.x defaults (Modern,

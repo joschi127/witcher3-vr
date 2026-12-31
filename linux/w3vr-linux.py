@@ -112,6 +112,7 @@ REMASTER_VR_SETTINGS = (
     ('Rendering/RT/PathTracer', 'PTEnable', 'false'),
     ('PostProcess', 'EnableDLSSRR', 'false'),
     ('Rendering', 'AllowDLSSRR', 'false'),
+    ('Rendering/DRS', 'Enable', 'false'),
     ('PostProcess', 'FSRFramegen', '0'),
     ('PostProcess', 'XessFrameGeneration', 'false'),
     ('PostProcess', 'DLSSGMode', '0'),

@@ -1,4 +1,5 @@
 #include "config.h"
+#include "fsr_scale_choices.h"
 #include "ofxr_launch_environment.h"
 
 #include <Windows.h>
@@ -285,6 +286,128 @@ void TestRemasteredAndOptionalAfw(const w3vr::ConfigPaths& paths) {
     Write(paths.vr_ini, vr.Serialize());
     Require(w3vr::LoadConfiguration(paths, true).state.remaster_fsr_render_scale == 0.0f,
         "FSR render scale 0 loads back as 0.0f");
+
+    // FSR scale choices: labels and order of the launcher's combo box.
+    const std::array<std::wstring_view, 13> fsr_scale_labels{
+        L"Game preset", L"85-100% (Dynamic)", L"75-100% (Dynamic)",
+        L"65-100% (Dynamic)", L"100% (Native AA)", L"95%", L"90%", L"85%",
+        L"80%", L"75%", L"70%", L"60%", L"55%"};
+    Require(w3vr::kFsrScaleChoices.size() == fsr_scale_labels.size(),
+        "FSR scale choice count");
+    // Every choice survives writing and loading, starting from the previous one.
+    for (size_t i = 0; i < fsr_scale_labels.size(); ++i) {
+        const auto& choice = w3vr::kFsrScaleChoices[i];
+        Require(choice.label == fsr_scale_labels[i], "FSR scale choice label and order");
+        state.remaster_fsr_render_scale = choice.fixed_scale;
+        state.remaster_fsr_render_scale_min = choice.dynamic_min;
+        state.remaster_fsr_render_scale_max = 1.0f;
+        Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error),
+            "FSR scale choice documents build");
+        const bool dynamic = choice.dynamic_min > 0.0f;
+        Require((vr.Get("engine", "remaster_fsr_render_scale_min") == "0") == !dynamic &&
+                vr.Get("engine", "remaster_fsr_render_scale_max") == "1.000" &&
+                (!dynamic || vr.Get("engine", "remaster_fsr_render_scale") == "0"),
+            "FSR scale choice writes the dynamic keys");
+        Write(paths.vr_ini, vr.Serialize());
+        const auto choice_loaded = w3vr::LoadConfiguration(paths, true).state;
+        Require(w3vr::FsrScaleChoiceIndex(choice_loaded.remaster_fsr_render_scale,
+                    choice_loaded.remaster_fsr_render_scale_min,
+                    choice_loaded.remaster_fsr_render_scale_max) == static_cast<int>(i),
+            "FSR scale choice round-trips");
+    }
+    // A dynamic range wins over a fixed scale, which is then written as 0.
+    state.remaster_fsr_render_scale = 0.90f;
+    state.remaster_fsr_render_scale_min = 0.85f;
+    state.remaster_fsr_render_scale_max = 1.0f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale") == "0" &&
+            vr.Get("engine", "remaster_fsr_render_scale_min") == "0.850" &&
+            vr.Get("engine", "remaster_fsr_render_scale_max") == "1.000",
+        "Dynamic FSR writes min, max and fixed scale 0");
+    // A custom range from the INI is kept; it is an extra combo entry.
+    vr.Set("engine", "remaster_fsr_render_scale_min", "0.70");
+    vr.Set("engine", "remaster_fsr_render_scale_max", "0.90");
+    Write(paths.vr_ini, vr.Serialize());
+    auto custom_range = w3vr::LoadConfiguration(paths, true).state;
+    Require(std::fabs(custom_range.remaster_fsr_render_scale_min - 0.70f) < 0.0005f &&
+            std::fabs(custom_range.remaster_fsr_render_scale_max - 0.90f) < 0.0005f &&
+            w3vr::FsrScaleChoiceIndex(custom_range.remaster_fsr_render_scale,
+                custom_range.remaster_fsr_render_scale_min,
+                custom_range.remaster_fsr_render_scale_max) == -1 &&
+            w3vr::FsrScaleIniLabel(0.0f, 0.70f, 0.90f) == L"70-90% (INI)" &&
+            w3vr::FsrScaleIniLabel(0.875f, 0.0f, 1.0f) == L"88% (INI)" &&
+            w3vr::FsrScaleChoiceIndex(0.875f, 0.0f, 1.0f) == -1,
+        "Custom dynamic range loads as an INI entry");
+    custom_range.remastered = true;
+    Require(w3vr::BuildUpdatedDocuments(paths, custom_range, vr, game, error) &&
+            vr.Get("engine", "remaster_fsr_render_scale_min") == "0.700" &&
+            vr.Get("engine", "remaster_fsr_render_scale_max") == "0.900",
+        "Custom dynamic range survives a save");
+    // Limits: min clamps to [0.50, 0.95]; min >= max and broken values are off.
+    const auto load_range = [&](const char* minimum, const char* maximum) {
+        vr.Set("engine", "remaster_fsr_render_scale_min", minimum);
+        vr.Set("engine", "remaster_fsr_render_scale_max", maximum);
+        Write(paths.vr_ini, vr.Serialize());
+        return w3vr::LoadConfiguration(paths, true).state;
+    };
+    Require(std::fabs(load_range("0.20", "1.5").remaster_fsr_render_scale_min - 0.50f) < 0.0005f &&
+            load_range("0.20", "1.5").remaster_fsr_render_scale_max == 1.0f &&
+            std::fabs(load_range("0.99", "1.0").remaster_fsr_render_scale_min - 0.95f) < 0.0005f,
+        "Dynamic FSR limits clamp");
+    Require(load_range("0.80", "0.80").remaster_fsr_render_scale_min == 0.0f &&
+            load_range("0.80", "0.60").remaster_fsr_render_scale_min == 0.0f &&
+            load_range("-1", "1.0").remaster_fsr_render_scale_min == 0.0f,
+        "An empty dynamic FSR range is off");
+    // The game may have saved its dynamic resolution switched on by the mod:
+    // it goes off with dynamic FSR, stays untouched with it, and is not added.
+    state.remaster_fsr_render_scale = 0.0f;
+    state.remaster_fsr_render_scale_min = 0.0f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+            !game.Get("Rendering/DRS", "Enable").has_value(),
+        "The game's dynamic resolution key is not added");
+    {
+        auto drs_fixture = w3vr::IniDocument::Load(paths.game_settings, error);
+        Require(drs_fixture.has_value(), "game fixture load failed");
+        const std::string without_drs = drs_fixture->Serialize();
+        drs_fixture->Set("Rendering/DRS", "Enable", "true");
+        Write(paths.game_settings, drs_fixture->Serialize());
+        Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+                game.Get("Rendering/DRS", "Enable") == "false",
+            "Without dynamic FSR the game's dynamic resolution is switched off");
+        state.remaster_fsr_render_scale_min = 0.75f;
+        Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+                game.Get("Rendering/DRS", "Enable") == "true",
+            "With dynamic FSR the game's dynamic resolution key is left alone");
+        // The DLL takes control only with FSR per eye in Stereo: with FXAA,
+        // DLSS or Mono the key goes off although the range stays selected.
+        struct DynamicCase {
+            const char* name;
+            bool fsr_per_eye;
+            bool dlss_per_eye;
+            w3vr::RenderMode mode;
+        };
+        const auto saved_state = state;
+        for (const DynamicCase& test : {
+                 DynamicCase{"FXAA", false, false, w3vr::RenderMode::StereoNone},
+                 DynamicCase{"DLSS", false, true, w3vr::RenderMode::StereoNone},
+                 DynamicCase{"Mono", true, false, w3vr::RenderMode::MonoNone}}) {
+            state.fsr_per_eye = test.fsr_per_eye;
+            state.dlss_per_eye = test.dlss_per_eye;
+            state.mode = test.mode;
+            Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error) &&
+                    game.Get("Rendering/DRS", "Enable") == "false" &&
+                    vr.Get("engine", "remaster_fsr_render_scale_min") == "0.750",
+                (std::string("A dynamic range without dynamic FSR switches the game's "
+                    "dynamic resolution off: ") + test.name).c_str());
+        }
+        state = saved_state;
+        Write(paths.game_settings, without_drs);
+    }
+    state.remaster_fsr_render_scale_min = 0.0f;
+    Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error),
+        "Fixed FSR documents build");
+    Write(paths.vr_ini, vr.Serialize());
+
     auto fixture = w3vr::IniDocument::Load(paths.game_settings, error);
     Require(fixture.has_value(), "game fixture load failed");
     fixture->Set("PostProcess", "FSR2Quality", "3");
@@ -1990,6 +2113,8 @@ void TestRemasteredVrSettingsAndRestore(const w3vr::ConfigPaths& paths) {
         "GTAOQuality=3\r\n"
         "[Rendering/RT]\r\n"
         "EnableRT=true\r\n"
+        "[Rendering/DRS]\r\n"
+        "Enable=true\r\n"
         "[Input]\r\n"
         "InvertCameraY=true\r\n");
     const std::string original = Read(paths.game_settings);
@@ -2009,6 +2134,7 @@ void TestRemasteredVrSettingsAndRestore(const w3vr::ConfigPaths& paths) {
         configured->Get("Hud", "DialogChoiceScale") == "10" &&
         configured->Get("Hud", "OnelinerScale") == "10" &&
         configured->Get("Rendering/RT", "EnableRT") == "false" &&
+        configured->Get("Rendering/DRS", "Enable") == "false" &&
         configured->Get("Rendering/RT/PathTracer", "PTEnable") == "false" &&
         configured->Get("Visuals", "HdrEnabled") == "false" &&
         configured->Get("PostProcess", "SSAOEnabled") == "3" &&

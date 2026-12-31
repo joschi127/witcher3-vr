@@ -53,6 +53,7 @@
 #include "rt_ingress_join.h"
 #include "thread_stack_sampler.h"
 #include "shadow_cascade_authority_policy.h"
+#include "remaster_drs_policy.h"
 #include "remaster_fsr_render_scale_policy.h"
 #include "smoke_eye_authority_policy.h"
 #include "spectator_view_policy.h"
@@ -709,6 +710,16 @@ struct Config {
     // FSR render scale (0 = off / game preset unchanged; when > 0, clamped to
     // [0.50, 1.00]). Keeps OpenXR output and HUD at 100% resolution.
     float remaster_fsr_render_scale{0.0f};
+    // 5.01+ only: [engine] remaster_fsr_render_scale_min / _max. A minimum
+    // above 0 and below the maximum turns on dynamic FSR: the scale follows
+    // the GPU time of the eye pairs. The fixed scale above is ignored then.
+    w3vr::remaster_drs::ScaleRange remaster_drs_range{};
+    // [debug] remaster_drs_test_step_pairs: with N > 0 the scale changes every
+    // N eye pairs, down to the minimum and back up, whatever the GPU time.
+    uint32_t remaster_drs_test_step_pairs{0};
+    // [debug] logging_enabled as written in the INI: the dynamic FSR lines are
+    // rare enough to log without runtime_diagnostics.
+    bool remaster_drs_log{false};
     // 5.01 per-eye FSR/DLSS: restart both eye histories on a Full VR camera
     // cut, as the 4.04 TAAU route does; the game's own reset is not reliable
     // once the mod drives the cutscene camera.
@@ -1039,8 +1050,22 @@ bool remaster_engine_fsr_stereo_active() {
         g_config.openxr_mode == 3;
 }
 
+// [FEATURE:REMASTER-VR-DRS 3/6] Dynamic FSR: requested by the INI, and armed
+// once UpdateDrs is hooked. While it is armed the fixed scale stays out.
+bool remaster_drs_configured() {
+    return remaster_engine_fsr_stereo_active() && g_config.remaster_drs_range.enabled();
+}
+bool remaster_drs_armed();
+void remaster_drs_assert_enabled();
+void remaster_drs_on_present();
+void remaster_drs_log_context_flags(uint32_t flags);
+void remaster_drs_execute_command_lists(
+    ID3D12CommandQueue* queue,
+    UINT num_command_lists,
+    ID3D12CommandList* const* command_lists);
+
 bool remaster_fsr_render_scale_active() {
-    return remaster_engine_fsr_stereo_active() &&
+    return remaster_engine_fsr_stereo_active() && !remaster_drs_armed() &&
         w3vr::remaster_fsr_render_scale::is_override_active(
             g_config.remaster_fsr_render_scale);
 }
@@ -17587,19 +17612,31 @@ void load_config() {
         // (this fork): without FSR in the game the hooks pass through.
         g_config.remaster_fsr_per_eye = false;
         g_config.remaster_fsr_render_scale = 0.0f;
+        g_config.remaster_drs_range = {};
+        g_config.remaster_drs_test_step_pairs = 0;
+        g_config.remaster_drs_log = false;
         if (w3vr::game_build::is_remaster(running_game_build())) {
             g_config.remaster_fsr_per_eye =
                 read_ini_bool("engine", "remaster_fsr_per_eye", true);
             g_config.remaster_fsr_render_scale =
                 w3vr::remaster_fsr_render_scale::normalize_render_scale(
                     read_ini_float("engine", "remaster_fsr_render_scale", 0.0f));
+            g_config.remaster_drs_range = w3vr::remaster_drs::normalize_range(
+                read_ini_float("engine", "remaster_fsr_render_scale_min", 0.0f),
+                read_ini_float("engine", "remaster_fsr_render_scale_max", 1.0f));
+            g_config.remaster_drs_test_step_pairs = static_cast<uint32_t>(
+                std::clamp(read_ini_int("debug", "remaster_drs_test_step_pairs", 0),
+                    0, 100000));
+            g_config.remaster_drs_log = read_ini_bool("debug", "logging_enabled", false);
             if (g_config.remaster_fsr_per_eye) {
                 g_config.remaster_dlss_per_eye_motion = read_ini_bool(
                     "engine", "remaster_dlss_per_eye_motion", true);
                 log_line("FSR per-eye contexts requested on 5.01: per_eye_motion=%d "
-                    "render_scale=%.2f",
+                    "render_scale=%.2f dynamic=%.2f-%.2f",
                     g_config.remaster_dlss_per_eye_motion ? 1 : 0,
-                    g_config.remaster_fsr_render_scale);
+                    g_config.remaster_fsr_render_scale,
+                    g_config.remaster_drs_range.min_scale,
+                    g_config.remaster_drs_range.max_scale);
             }
         }
         // [FIX:REMASTER-DLSS-SUBMITTED-HUD-JOIN 1/2] With the game's DLSS the
@@ -23240,7 +23277,8 @@ void install_reverse_hooks() {
 
     if ((metadata_hooks ||
             puredark_afw_execute_publication ||
-            dlss_cache_execute_publication) &&
+            dlss_cache_execute_publication ||
+            remaster_drs_configured()) &&
         g_command_queue != nullptr && g_execute_command_lists == nullptr) {
         auto target = method<void*>(g_command_queue, 10);
         if (MH_CreateHook(target, reinterpret_cast<void*>(&hook_execute_command_lists), reinterpret_cast<void**>(&g_execute_command_lists)) == MH_OK &&
@@ -24958,7 +24996,8 @@ void STDMETHODCALLTYPE hook_execute_command_lists(
         {
             w3vr::pipeline_flight::CpuScope flight_cpu{
                 w3vr::pipeline_flight::Phase::QueueSubmit};
-            g_execute_command_lists(queue, num_command_lists, command_lists);
+            remaster_drs_execute_command_lists(
+                queue, num_command_lists, command_lists);
         }
         w3vr::pipeline_flight::on_execute(
             queue, num_command_lists, command_lists);
@@ -25172,7 +25211,8 @@ void STDMETHODCALLTYPE hook_execute_command_lists(
     {
         w3vr::pipeline_flight::CpuScope flight_cpu{
             w3vr::pipeline_flight::Phase::QueueSubmit};
-        g_execute_command_lists(queue, num_command_lists, command_lists);
+        remaster_drs_execute_command_lists(
+            queue, num_command_lists, command_lists);
     }
     w3vr::pipeline_flight::on_execute(
         queue, num_command_lists, command_lists);
@@ -35906,6 +35946,7 @@ void __fastcall hook_engine_frame_builder(void* render_context, void* frame_data
     if (asymmetric_audit) {
         g_asymmetric_render_frame = frame_data;
     }
+    remaster_drs_assert_enabled();
     g_engine_frame_builder(render_context, frame_data, extra);
     if (asymmetric_audit) {
         g_asymmetric_render_frame = previous_asymmetric_render_frame;
@@ -47874,6 +47915,9 @@ ffxReturnCode_t hook_ffx_create_context(
         upscale->flags, twin, twin_result, twin_provider,
         static_cast<unsigned long long>(twin_id),
         static_cast<double>(twin_memory.totalUsageInBytes) / (1024.0 * 1024.0));
+    if (remaster_drs_armed()) {
+        remaster_drs_log_context_flags(upscale->flags);
+    }
     return result;
 }
 
@@ -48621,6 +48665,597 @@ void install_remaster_engine_fsr_hooks() {
         log_line("FSR per-eye: built-in FSR2 path off (%s mismatch); FSR 2 keeps "
             "one history for both eyes", builtin_off);
     }
+}
+
+// [FEATURE:REMASTER-VR-DRS 4/6] GPU time of the eye pairs. Every submission to
+// the game's render queue is bracketed by two timestamps; the time of a window
+// is what those brackets cover together. A window ends at the Present after a
+// pair's second eye (PairWindow; the engine presents once per eye), so it holds
+// the composite of the previous pair and both eyes. Waiting between
+// submissions, on the CPU, the compositor or the runtime's frame pacing, is not
+// covered, so the value stays the real GPU cost when the frame rate is capped.
+// Not covered either: waits for async compute, ReShade's immediate list and
+// the desktop spectator copy; the controller's reserve has to hold them.
+// The timestamp lists are recorded once and reused; a slot is free again when
+// the fence of its window has passed. A window with a missing bracket or
+// without whole pairs gives no sample.
+constexpr uint32_t kDrsTimerSlots = 512;
+constexpr uint32_t kDrsTimerWindows = 16;
+
+struct DrsTimerWindow {
+    uint64_t first_slot{};
+    uint32_t slots{};
+    bool complete{true};  // every submission has its bracket
+    w3vr::remaster_drs::PairWindow::Decision outcome{};
+    uint32_t pairs{};
+    float scale{};
+    uint64_t fence_value{};
+    int64_t closed_at{};  // QueryPerformanceCounter
+};
+
+struct DrsGpuTimer {
+    std::mutex mutex;
+    bool tried{};
+    std::atomic<bool> ready{};
+    ID3D12CommandQueue* queue{};
+    ID3D12QueryHeap* heap{};
+    ID3D12Resource* readback{};
+    const uint64_t* ticks{};
+    ID3D12CommandAllocator* allocator{};
+    ID3D12GraphicsCommandList* begin[kDrsTimerSlots]{};
+    ID3D12GraphicsCommandList* end[kDrsTimerSlots]{};
+    ID3D12Fence* fence{};
+    uint64_t fence_value{};
+    uint64_t gpu_frequency{};
+    int64_t cpu_frequency{};
+    uint64_t next_slot{};    // slots in use: [oldest_slot, next_slot)
+    uint64_t oldest_slot{};
+    DrsTimerWindow current{};
+    DrsTimerWindow closed[kDrsTimerWindows]{};
+    uint32_t closed_first{};
+    uint32_t closed_count{};
+    int64_t last_sample_at{};
+};
+DrsGpuTimer g_drs_timer;
+
+using EngineUpdateDrsFn = bool(__fastcall*)(uint32_t mode, uint32_t fence);
+EngineUpdateDrsFn g_engine_update_drs{};
+
+struct DrsGlobals {
+    volatile uint8_t* enable{};
+    volatile float* percentage{};
+    volatile int32_t* current_level{};
+    volatile int32_t* saved_level{};
+    const volatile int32_t* render_width{};
+    const volatile int32_t* render_height{};
+    const volatile int32_t* max_width{};
+    const volatile int32_t* max_height{};
+    const volatile int32_t* min_width{};
+    const volatile int32_t* min_height{};
+    const volatile int32_t* level_count{};
+    const volatile int32_t* anti_aliasing{};
+    // 5.02 only (kDrsHistoryReset), otherwise null.
+    void* const* renderer{};
+    size_t surfaces_slot{};
+    size_t surfaces_flags{};
+};
+DrsGlobals g_drs;
+constexpr int32_t kDrsAntiAliasingFsr = 5;
+constexpr uint32_t kDrsHistoryResetFlag = 2;
+
+// Scale the next eye pair takes; written once per Present. Starts at the
+// configured maximum (install_remaster_drs_hook).
+std::atomic<float> g_drs_wanted_scale{1.0f};
+// Eyes of the open timing window: UpdateDrs adds them, Present ends it.
+std::mutex g_drs_pair_window_mutex;
+w3vr::remaster_drs::PairWindow g_drs_pair_window;
+std::atomic<uint64_t> g_drs_pairs{};
+std::atomic<uint64_t> g_drs_level_mismatches{};
+
+// Render thread only.
+struct DrsRenderState {
+    w3vr::remaster_drs::PairLatch latch;
+    bool pair_changed_level{};
+    float scale{1.0f};  // starts at the configured maximum
+    int32_t logged_level{-1};
+    uint64_t transitions{};
+};
+DrsRenderState g_drs_render;
+
+// Present thread only.
+struct DrsPresentState {
+    bool started{};
+    w3vr::remaster_drs::Controller controller;
+    w3vr::remaster_drs::DisplayPeriodTracker period;
+    uint64_t samples{};
+    uint64_t discarded{};
+    double gpu_ms_sum{};
+    double gpu_ms_max{};
+    uint32_t status_samples{};
+    uint64_t status_pairs{};
+};
+DrsPresentState g_drs_present;
+
+void log_drs_line(const char* fmt, ...) {
+    if (!g_config.vrs_log_file && !g_config.remaster_drs_log && !history_event_log_active()) {
+        return;
+    }
+    va_list args{};
+    va_start(args, fmt);
+    append_log_file_line_v(fmt, args);
+    va_end(args);
+}
+
+bool remaster_drs_armed() {
+    return g_engine_update_drs != nullptr && remaster_drs_configured();
+}
+
+// Armed, and the game's FSR runs through the FidelityFX loader. The built-in
+// FSR 2 (GPUs the loader does not serve) keeps the game's fixed preset: its
+// right-eye history targets are copies of the game's and were not checked
+// against a changing size.
+bool remaster_drs_active() {
+    return remaster_drs_armed() && g_engine_fsr_builtin_flag != nullptr &&
+        *g_engine_fsr_builtin_flag == 0;
+}
+
+// The switch is a setting, so loading the settings can turn it off again. The
+// frame builder compares it with the previous render and creates the FSR
+// context from it: it has to be on before every frame builder call.
+void remaster_drs_assert_enabled() {
+    if (remaster_drs_active() && *g_drs.enable == 0) {
+        *g_drs.enable = 1;
+        log_drs_line("Dynamic FSR: engine dynamic resolution switched on");
+    }
+}
+
+void remaster_drs_log_context_flags(uint32_t flags) {
+    const bool dynamic = (flags & FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION) != 0;
+    log_drs_line("Dynamic FSR: upscale contexts of both eyes created with flags=0x%X (%s)",
+        flags, dynamic ? "dynamic resolution" : "WARNING: no dynamic resolution flag");
+}
+
+// What the 5.02 frame builder does after a level change, for the eye that did
+// not change the level itself (kDrsHistoryReset).
+void remaster_drs_repeat_history_reset() {
+    if (g_drs.renderer == nullptr) {
+        return;
+    }
+    __try {
+        void* renderer = *g_drs.renderer;
+        if (renderer == nullptr) {
+            return;
+        }
+        using GetSurfacesFn = uint8_t*(__fastcall*)(void*);
+        auto* const* vtable = *reinterpret_cast<void* const* const*>(renderer);
+        auto* surfaces =
+            reinterpret_cast<GetSurfacesFn>(vtable[g_drs.surfaces_slot])(renderer);
+        if (surfaces != nullptr) {
+            *reinterpret_cast<uint32_t*>(surfaces + g_drs.surfaces_flags) |=
+                kDrsHistoryResetFlag;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// [FEATURE:REMASTER-VR-DRS 5/6] One call per engine render, so per eye. The
+// first eye of a pair takes the wanted scale and the second eye the same one.
+bool __fastcall hook_remaster_update_drs(uint32_t mode, uint32_t fence) {
+    if (!remaster_drs_active()) {
+        return g_engine_update_drs(mode, fence);
+    }
+    namespace drs = w3vr::remaster_drs;
+    auto& state = g_drs_render;
+    const bool fsr = *g_drs.anti_aliasing == kDrsAntiAliasingFsr;
+    const ShadowPairTag tag = current_shadow_pair_tag();
+    const bool eye = fsr && tag.valid &&
+        g_engine_dual_render_active.load(std::memory_order_acquire);
+    bool new_pair = false;
+    if (eye) {
+        const auto latched = state.latch.latch(tag.pair_id, tag.generation,
+            g_drs_wanted_scale.load(std::memory_order_acquire));
+        new_pair = latched.new_pair;
+        state.scale = latched.scale;
+        if (new_pair) {
+            state.pair_changed_level = false;
+            g_drs_pairs.fetch_add(1, std::memory_order_relaxed);
+        }
+        std::scoped_lock lock{g_drs_pair_window_mutex};
+        g_drs_pair_window.on_eye(
+            tag.pair_id, tag.generation, static_cast<int>(tag.eye), latched.scale);
+    }
+    // Other renders (menus in mode 0, loading) keep the last pair's scale, so
+    // they do not switch back and forth. Without FSR the engine renders at
+    // full size, as it does with its dynamic resolution off.
+    const float engine_min = drs::engine_minimum_scale(*g_drs.min_width, *g_drs.max_width);
+    const float percentage = fsr && engine_min > 0.0f
+        ? drs::engine_percentage(state.scale, engine_min) : 1.0f;
+    *g_drs.enable = 1;
+    *g_drs.percentage = percentage;
+    // Mode 1 would show one minimum-size image, mode 3 (and mode 0 with a
+    // level saved by a menu) the level from before the menu.
+    const uint32_t used_mode = mode == 1 || mode == 3 ? 0 : mode;
+    if (used_mode == 0) {
+        *g_drs.saved_level = -1;
+    }
+    const int32_t level_before = *g_drs.current_level;
+    const bool result = g_engine_update_drs(used_mode, fence);
+    const int32_t level = *g_drs.current_level;
+    if (!eye) {
+        return result;
+    }
+    if (level != level_before) {
+        state.pair_changed_level = true;
+    } else if (!new_pair && state.pair_changed_level) {
+        remaster_drs_repeat_history_reset();
+    }
+    if (!state.latch.record_level(static_cast<int>(tag.eye), level)) {
+        const uint64_t count =
+            g_drs_level_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 16 || count % 256 == 0) {
+            log_drs_line("Dynamic FSR: WARNING eye level mismatch pair=%llu eye=%u level=%d "
+                "mode=%u count=%llu",
+                static_cast<unsigned long long>(tag.pair_id), tag.eye, level / 100, mode,
+                static_cast<unsigned long long>(count));
+        }
+    }
+    if (level != state.logged_level) {
+        state.logged_level = level;
+        const uint64_t count = ++state.transitions;
+        if (count <= 64 || count % 32 == 0) {
+            log_drs_line("Dynamic FSR: level %d/%d scale=%.2f pct=%.3f render=%dx%d of %dx%d "
+                "(min %dx%d) pair=%llu eye=%u mode=%u change=%llu",
+                level / 100, *g_drs.level_count - 1, state.scale, percentage,
+                *g_drs.render_width, *g_drs.render_height, *g_drs.max_width,
+                *g_drs.max_height, *g_drs.min_width, *g_drs.min_height,
+                static_cast<unsigned long long>(tag.pair_id), tag.eye, mode,
+                static_cast<unsigned long long>(count));
+        }
+    }
+    return result;
+}
+
+bool remaster_drs_create_timer(DrsGpuTimer& timer) {
+    auto* device = g_d3d12_device;
+    timer.queue = g_command_queue;
+    if (device == nullptr || timer.queue == nullptr || g_execute_command_lists == nullptr ||
+        FAILED(timer.queue->GetTimestampFrequency(&timer.gpu_frequency)) ||
+        timer.gpu_frequency == 0) {
+        return false;
+    }
+    LARGE_INTEGER cpu_frequency{};
+    QueryPerformanceFrequency(&cpu_frequency);
+    timer.cpu_frequency = cpu_frequency.QuadPart;
+
+    constexpr UINT kQueries = kDrsTimerSlots * 2;
+    D3D12_QUERY_HEAP_DESC heap_desc{};
+    heap_desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    heap_desc.Count = kQueries;
+    D3D12_HEAP_PROPERTIES heap_properties{};
+    heap_properties.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = kQueries * sizeof(uint64_t);
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    void* mapped{};
+    if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&timer.heap))) ||
+        FAILED(device->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE,
+            &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&timer.readback))) ||
+        FAILED(timer.readback->Map(0, nullptr, &mapped)) || mapped == nullptr ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&timer.fence))) ||
+        FAILED(device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&timer.allocator)))) {
+        return false;
+    }
+    timer.ticks = static_cast<const uint64_t*>(mapped);
+    for (UINT slot = 0; slot < kDrsTimerSlots; ++slot) {
+        for (const bool is_end : {false, true}) {
+            auto*& list = is_end ? timer.end[slot] : timer.begin[slot];
+            if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    timer.allocator, nullptr, IID_PPV_ARGS(&list)))) {
+                return false;
+            }
+            list->EndQuery(timer.heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + (is_end ? 1 : 0));
+            if (is_end) {
+                list->ResolveQueryData(timer.heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2,
+                    timer.readback, slot * 2 * sizeof(uint64_t));
+            }
+            if (FAILED(list->Close())) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void remaster_drs_execute_command_lists(
+    ID3D12CommandQueue* queue,
+    UINT num_command_lists,
+    ID3D12CommandList* const* command_lists) {
+    auto& timer = g_drs_timer;
+    // A wrapper below may submit its own lists through this hook again.
+    static thread_local bool submitting = false;
+    if (!timer.ready.load(std::memory_order_acquire) || queue != timer.queue || submitting ||
+        num_command_lists == 0 || command_lists == nullptr) {
+        g_execute_command_lists(queue, num_command_lists, command_lists);
+        return;
+    }
+    // Held across the submission: Present must not signal the fence between a
+    // slot's allocation and its use.
+    std::scoped_lock lock{timer.mutex};
+    if (timer.next_slot - timer.oldest_slot >= kDrsTimerSlots) {
+        timer.current.complete = false;
+        submitting = true;
+        g_execute_command_lists(queue, num_command_lists, command_lists);
+        submitting = false;
+        return;
+    }
+    const auto slot = static_cast<uint32_t>(timer.next_slot++ % kDrsTimerSlots);
+    ++timer.current.slots;
+    static thread_local std::vector<ID3D12CommandList*> lists;
+    lists.clear();
+    lists.push_back(timer.begin[slot]);
+    lists.insert(lists.end(), command_lists, command_lists + num_command_lists);
+    lists.push_back(timer.end[slot]);
+    submitting = true;
+    g_execute_command_lists(queue, static_cast<UINT>(lists.size()), lists.data());
+    submitting = false;
+}
+
+// GPU time of one finished window. Read under the timer mutex, used after it.
+struct DrsSample {
+    bool valid{};
+    double gpu_ms{};
+    double elapsed{};  // seconds since the previous sample
+    float scale{};
+};
+
+DrsSample remaster_drs_read_sample(DrsGpuTimer& timer, const DrsTimerWindow& window) {
+    if (window.outcome != w3vr::remaster_drs::PairWindow::Decision::Sample ||
+        !window.complete || window.slots == 0 || window.pairs == 0) {
+        return {};
+    }
+    static w3vr::remaster_drs::TickInterval intervals[kDrsTimerSlots];
+    for (uint32_t i = 0; i < window.slots; ++i) {
+        const auto slot = static_cast<uint32_t>((window.first_slot + i) % kDrsTimerSlots);
+        intervals[i] = {timer.ticks[slot * 2], timer.ticks[slot * 2 + 1]};
+    }
+    DrsSample sample{};
+    sample.valid = true;
+    sample.scale = window.scale;
+    sample.gpu_ms = 1000.0 *
+        static_cast<double>(w3vr::remaster_drs::busy_ticks(intervals, window.slots)) /
+        static_cast<double>(timer.gpu_frequency) / window.pairs;
+    sample.elapsed = timer.last_sample_at != 0
+        ? static_cast<double>(window.closed_at - timer.last_sample_at) /
+            static_cast<double>(timer.cpu_frequency)
+        : 0.0;
+    timer.last_sample_at = window.closed_at;
+    return sample;
+}
+
+// Reads the finished windows into |samples| and ends the open one when
+// |ends| (|pair_window| tells what it holds). Returns true when it ended.
+bool remaster_drs_update_timer(
+    DrsGpuTimer& timer,
+    bool ends,
+    w3vr::remaster_drs::PairWindow::Decision outcome,
+    const w3vr::remaster_drs::PairWindow& pair_window,
+    std::array<DrsSample, kDrsTimerWindows>& samples,
+    uint32_t& sample_count,
+    uint64_t& discarded) {
+    std::scoped_lock lock{timer.mutex};
+    const uint64_t completed = timer.fence->GetCompletedValue();
+    while (completed != UINT64_MAX && timer.closed_count != 0 &&
+        timer.closed[timer.closed_first].fence_value <= completed) {
+        const DrsTimerWindow& window = timer.closed[timer.closed_first];
+        const DrsSample sample = remaster_drs_read_sample(timer, window);
+        if (sample.valid) {
+            samples[sample_count++] = sample;
+        } else if (window.outcome != w3vr::remaster_drs::PairWindow::Decision::Idle) {
+            ++discarded;
+        }
+        timer.oldest_slot = window.first_slot + window.slots;
+        timer.closed_first = (timer.closed_first + 1) % kDrsTimerWindows;
+        --timer.closed_count;
+    }
+    // With every window in flight, or if the signal fails, this window stays
+    // open and also covers the next pair.
+    if (!ends || timer.closed_count >= kDrsTimerWindows ||
+        FAILED(timer.queue->Signal(timer.fence, timer.fence_value + 1))) {
+        return false;
+    }
+    auto& window = timer.current;
+    window.outcome = outcome;
+    window.pairs = pair_window.pairs();
+    window.scale = pair_window.scale();
+    window.fence_value = ++timer.fence_value;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    window.closed_at = now.QuadPart;
+    timer.closed[(timer.closed_first + timer.closed_count) % kDrsTimerWindows] = window;
+    ++timer.closed_count;
+    window = {};
+    window.first_slot = timer.next_slot;
+    return true;
+}
+
+// Once per Present, before the mod submits anything for it: ends the timing
+// window after a pair's second eye, reads the finished ones and chooses the
+// scale of the next pair.
+void remaster_drs_on_present() {
+    if (!remaster_drs_active() || g_command_queue == nullptr) {
+        return;
+    }
+    namespace drs = w3vr::remaster_drs;
+    auto& timer = g_drs_timer;
+    auto& state = g_drs_present;
+    if (!state.started) {
+        state.started = true;
+        state.controller = drs::Controller(g_config.remaster_drs_range);
+    }
+    // The engine sets its minimum size with the output size, so it is known
+    // only after the first renders and can change with the resolution.
+    const float previous_min = state.controller.range().min_scale;
+    state.controller.set_range(drs::clamp_to_engine_minimum(g_config.remaster_drs_range,
+        drs::engine_minimum_scale(*g_drs.min_width, *g_drs.max_width)));
+    const drs::ScaleRange range = state.controller.range();
+    if (std::fabs(range.min_scale - previous_min) > drs::kScaleTolerance) {
+        log_drs_line("Dynamic FSR: range now %.2f-%.2f (engine minimum %dx%d of %dx%d)",
+            range.min_scale, range.max_scale, *g_drs.min_width, *g_drs.min_height,
+            *g_drs.max_width, *g_drs.max_height);
+    }
+    const double period_ms = state.period.observe(
+        g_xr_last_completed_display_period.load(std::memory_order_relaxed));
+
+    std::array<DrsSample, kDrsTimerWindows> samples{};
+    uint32_t sample_count = 0;
+    {
+        std::scoped_lock lock{g_drs_pair_window_mutex};
+        const auto decision = g_drs_pair_window.on_present();
+        const bool ends = decision != drs::PairWindow::Decision::KeepOpen;
+        // Until the timer exists there is nothing to measure.
+        if (timer.ready.load(std::memory_order_acquire)
+                ? remaster_drs_update_timer(timer, ends, decision, g_drs_pair_window,
+                      samples, sample_count, state.discarded)
+                : ends) {
+            g_drs_pair_window.reset();
+        }
+    }
+    if (!timer.tried && g_drs_pairs.load(std::memory_order_relaxed) != 0) {
+        timer.tried = true;
+        const bool ready = remaster_drs_create_timer(timer);
+        // The first window starts here, maybe between the eyes of a pair.
+        timer.current.complete = false;
+        timer.ready.store(ready, std::memory_order_release);
+        log_drs_line(ready
+            ? "Dynamic FSR: GPU pair timer ready (queue %p, %llu ticks/s)"
+            : "Dynamic FSR: WARNING no GPU timestamps on queue %p (%llu ticks/s), the scale "
+              "stays at its maximum",
+            g_command_queue, static_cast<unsigned long long>(timer.gpu_frequency));
+    }
+    for (uint32_t i = 0; i < sample_count; ++i) {
+        const DrsSample& sample = samples[i];
+        ++state.samples;
+        ++state.status_samples;
+        state.gpu_ms_sum += sample.gpu_ms;
+        state.gpu_ms_max = std::max(state.gpu_ms_max, sample.gpu_ms);
+        const float before = state.controller.scale();
+        if (state.controller.observe(
+                sample.gpu_ms, period_ms, sample.elapsed, sample.scale) &&
+            g_config.remaster_drs_test_step_pairs == 0) {
+            log_drs_line("Dynamic FSR: scale %.2f -> %.2f (pair GPU %.2f ms, %.0f%% of %.2f ms)",
+                before, state.controller.scale(), sample.gpu_ms,
+                100.0 * sample.gpu_ms / period_ms, period_ms);
+        }
+    }
+
+    const uint64_t pair_count = g_drs_pairs.load(std::memory_order_relaxed);
+    const uint32_t test_step = g_config.remaster_drs_test_step_pairs;
+    g_drs_wanted_scale.store(test_step != 0
+            ? w3vr::remaster_drs::test_scale(range, pair_count, test_step)
+            : state.controller.scale(),
+        std::memory_order_release);
+
+    constexpr uint64_t kStatusPairs = 1200;
+    if (pair_count - state.status_pairs >= kStatusPairs) {
+        state.status_pairs = pair_count;
+        const double average = state.status_samples != 0
+            ? state.gpu_ms_sum / state.status_samples : 0.0;
+        log_drs_line("Dynamic FSR: status pairs=%llu scale=%.2f pair GPU avg=%.2f max=%.2f ms "
+            "(%.0f%% of %.2f ms) samples=%llu discarded=%llu eye_mismatches=%llu",
+            static_cast<unsigned long long>(pair_count),
+            g_drs_wanted_scale.load(std::memory_order_relaxed), average, state.gpu_ms_max,
+            100.0 * average / period_ms, period_ms,
+            static_cast<unsigned long long>(state.samples),
+            static_cast<unsigned long long>(state.discarded),
+            static_cast<unsigned long long>(
+                g_drs_level_mismatches.load(std::memory_order_relaxed)));
+        state.gpu_ms_sum = 0.0;
+        state.gpu_ms_max = 0.0;
+        state.status_samples = 0;
+    }
+}
+
+// [FEATURE:REMASTER-VR-DRS 6/6] Needs the per-eye FSR hooks (one history per
+// eye) and every code site the globals were read from.
+void install_remaster_drs_hook() {
+    namespace addresses = w3vr::engine_addresses;
+    if (!remaster_drs_configured() || g_engine_update_drs != nullptr) {
+        return;
+    }
+    const auto build = running_game_build();
+    auto* module = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    if (g_engine_fsr_upscale_dispatch == nullptr || g_engine_fsr_builtin_flag == nullptr) {
+        log_drs_line("Dynamic FSR off: the per-eye FSR hooks are not complete");
+        return;
+    }
+    auto* target = engine_function_target(addresses::Function::UpdateDrs);
+    if (module == nullptr || target == nullptr ||
+        !addresses::sites_match(module, addresses::at(build, addresses::kDrsCode))) {
+        log_drs_line("Dynamic FSR off: the engine's dynamic resolution code does not match "
+            "build %s", w3vr::game_build::name(build));
+        return;
+    }
+    const auto global = [module, build](addresses::Value which) {
+        return module + addresses::value(build, which);
+    };
+    using addresses::Value;
+    DrsGlobals globals{};
+    globals.enable = global(Value::DrsEnable);
+    globals.percentage = reinterpret_cast<float*>(global(Value::DrsPercentage));
+    globals.current_level = reinterpret_cast<int32_t*>(global(Value::DrsCurrentLevel));
+    globals.saved_level = reinterpret_cast<int32_t*>(global(Value::DrsSavedLevel));
+    globals.render_width = reinterpret_cast<int32_t*>(global(Value::DrsRenderWidth));
+    globals.render_height = reinterpret_cast<int32_t*>(global(Value::DrsRenderHeight));
+    globals.max_width = reinterpret_cast<int32_t*>(global(Value::DrsMaxWidth));
+    globals.max_height = reinterpret_cast<int32_t*>(global(Value::DrsMaxHeight));
+    globals.min_width = reinterpret_cast<int32_t*>(global(Value::DrsMinWidth));
+    globals.min_height = reinterpret_cast<int32_t*>(global(Value::DrsMinHeight));
+    globals.level_count = reinterpret_cast<int32_t*>(global(Value::DrsLevelCount));
+    globals.anti_aliasing = reinterpret_cast<int32_t*>(global(Value::DrsAntiAliasingType));
+    const auto history = addresses::at(build, addresses::kDrsHistoryReset);
+    if (history.rva != 0) {
+        if (!addresses::site_matches(module, history)) {
+            log_drs_line("Dynamic FSR off: the history reset code does not match build %s",
+                w3vr::game_build::name(build));
+            return;
+        }
+        // mov rcx,[rip+disp32]; mov rax,[rcx]; call [rax+slot];
+        // or dword ptr [rax+flags],2
+        const uint8_t* code = module + history.rva;
+        int32_t displacement{};
+        uint32_t slot_offset{};
+        uint32_t flags_offset{};
+        memcpy(&displacement, code + 3, sizeof(displacement));
+        memcpy(&slot_offset, code + 12, sizeof(slot_offset));
+        memcpy(&flags_offset, code + 18, sizeof(flags_offset));
+        globals.renderer = reinterpret_cast<void* const*>(code + 7 + displacement);
+        globals.surfaces_slot = slot_offset / sizeof(void*);
+        globals.surfaces_flags = flags_offset;
+    }
+    g_drs = globals;
+    // Renders before the first pair already keep the configured maximum.
+    g_drs_render.scale = g_config.remaster_drs_range.max_scale;
+    g_drs_wanted_scale.store(g_drs_render.scale, std::memory_order_release);
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&hook_remaster_update_drs),
+            reinterpret_cast<void**>(&g_engine_update_drs)) != MH_OK ||
+        MH_EnableHook(target) != MH_OK) {
+        MH_RemoveHook(target);
+        g_engine_update_drs = nullptr;
+        log_drs_line("Dynamic FSR off: UpdateDrs hook unavailable");
+        return;
+    }
+    log_drs_line("Dynamic FSR hooked: scale %.2f-%.2f, test_step_pairs=%u, second-eye history "
+        "reset=%s",
+        g_config.remaster_drs_range.min_scale, g_config.remaster_drs_range.max_scale,
+        g_config.remaster_drs_test_step_pairs,
+        globals.renderer != nullptr ? "repeated" : "not needed");
 }
 
 // [FIX:HUD-FADE-FILL 2/5] The 5.01 screen fade (FadeOut/FadeIn, blackscreens)
@@ -55041,6 +55676,7 @@ void ensure_initialized() {
         install_remaster_engine_dlss_hooks();
         install_remaster_dlss_mip_bias_hook();
         install_remaster_engine_fsr_hooks();
+        install_remaster_drs_hook();
         install_remaster_gui_fade_fill_hook();
         install_remaster_shadow_pair_hooks();
         install_engine_view_factory_probe();
@@ -65690,6 +66326,7 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* swapchain, UINT sync_inte
     }
 
     const auto frame = ++g_present_count;
+    remaster_drs_on_present();
     latch_streamline_menu_mono();
     record_route_flight_present(frame);
     test_mode_on_present(frame);
@@ -66417,6 +67054,7 @@ HRESULT STDMETHODCALLTYPE hook_present1(
     handle_f3_capture_hotkey(swapchain);
     handle_puredark_afw_visual_debug_hotkey();
     const auto frame = ++g_present_count;
+    remaster_drs_on_present();
     latch_streamline_menu_mono();
     record_route_flight_present(frame);
     test_mode_on_present(frame);

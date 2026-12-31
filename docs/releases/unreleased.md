@@ -15,4 +15,9 @@ made.
   swapchain and HUD stay at 100% output resolution while FSR upscales from the chosen internal
   scale. Applies to the FidelityFX loader / FSR 3.1+ path (e.g. AMD GPUs on Windows); the game's
   built-in FSR 2 path keeps the in-game preset.
+- **Dynamic FSR on 5.x** (Launcher `FSR Scale (5.x)`: `85-100%`, `75-100%` or `65-100% (Dynamic)`;
+  INI `[engine] remaster_fsr_render_scale_min` / `_max`): renders at 100% while the GPU keeps up with
+  the headset's refresh rate, lowers the internal scale in 5% steps in demanding scenes and raises it
+  again after about two seconds of headroom. Both eyes always use the same scale. Off by default;
+  same FSR path as the fixed scale above.
 

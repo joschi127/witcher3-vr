@@ -44,6 +44,7 @@ enum class Function : size_t {
     ActorGetHeadBoneIndex,  // native CActor.GetHeadBoneIndex (this, stack, int32_t* result)
     EntityGetBoneWorldMatrix,  // native GetBoneWorldPositionByIndex (this, stack, float* result)
     TransformToEuler,      // (const float* transform, float* euler): rotation of a 4x4 transform
+    UpdateDrs,             // bool (mode, fence): picks the dynamic-resolution level of one render
     Count,
 };
 
@@ -773,6 +774,168 @@ inline constexpr CodeSite kTemporalCameraSnapshotCalls502[] = {
 inline constexpr PerRemaster<CodeSites> kTemporalCameraSnapshotCalls{
     {CodeSites{nullptr, 0}, CodeSites{nullptr, 0}, sites(kTemporalCameraSnapshotCalls502)}};
 
+// [FEATURE:REMASTER-VR-DRS 1/6] 5.x only: the engine's own dynamic resolution.
+// It keeps every scalable render target in about 57 sizes between the minimum
+// (half) and the full output size and picks one per engine render.
+// UpdateDrs(mode, fence): mode 0 takes the level from DrsPercentage, 1 is a
+// minimum-size render (a setting changed or the history is invalid), 2 and 4
+// render at full size and save the level (menus), 3 restores a saved level.
+// Its only caller is the frame builder. These bytes end with mode 1's
+// mov dword ptr [SavedLevel],-1.
+inline constexpr uint8_t kDrsUpdate501Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x20, 0x57, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00,
+    0x00, 0x8B, 0xDA, 0x44, 0x8B, 0xD9, 0x83, 0xF9, 0x01, 0x75, 0x28, 0x33,
+    0xFF, 0xC7, 0x05, 0x31, 0x99, 0x28, 0x03, 0xFF, 0xFF, 0xFF, 0xFF};
+inline constexpr uint8_t kDrsUpdate501cBytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x20, 0x57, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00,
+    0x00, 0x8B, 0xDA, 0x44, 0x8B, 0xD9, 0x83, 0xF9, 0x01, 0x75, 0x28, 0x33,
+    0xFF, 0xC7, 0x05, 0xB1, 0x7F, 0x28, 0x03, 0xFF, 0xFF, 0xFF, 0xFF};
+inline constexpr uint8_t kDrsUpdate502Bytes[] = {
+    0x48, 0x89, 0x5C, 0x24, 0x20, 0x57, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00,
+    0x00, 0x8B, 0xDA, 0x44, 0x8B, 0xD9, 0x83, 0xF9, 0x01, 0x75, 0x28, 0x33,
+    0xFF, 0xC7, 0x05, 0xA1, 0x6B, 0x2F, 0x03, 0xFF, 0xFF, 0xFF, 0xFF};
+// Code that names the globals (kDrsGlobalReferences lists where). The bytes
+// include the RIP displacements, so a matching site proves the address too.
+// UpdateDrs: mov eax,[AntiAliasingType]; cmp eax,6.
+inline constexpr uint8_t kDrsAaType501Bytes[] = {
+    0x8B, 0x05, 0x39, 0x99, 0x28, 0x03, 0x83, 0xF8, 0x06};
+inline constexpr uint8_t kDrsAaType501cBytes[] = {
+    0x8B, 0x05, 0xB9, 0x7F, 0x28, 0x03, 0x83, 0xF8, 0x06};
+inline constexpr uint8_t kDrsAaType502Bytes[] = {
+    0x8B, 0x05, 0xA9, 0x6B, 0x2F, 0x03, 0x83, 0xF8, 0x06};
+// UpdateDrs: cmp byte ptr [Enable],0; jne; cmp eax,5; jne; mov edx,[MaxHeight].
+inline constexpr uint8_t kDrsEnable501Bytes[] = {
+    0x80, 0x3D, 0x91, 0x46, 0x2A, 0x03, 0x00, 0x75, 0x7C, 0x83, 0xF8, 0x05,
+    0x75, 0x48, 0x8B, 0x15, 0xB4, 0x98, 0x28, 0x03};
+inline constexpr uint8_t kDrsEnable501cBytes[] = {
+    0x80, 0x3D, 0x11, 0x2D, 0x2A, 0x03, 0x00, 0x75, 0x7C, 0x83, 0xF8, 0x05,
+    0x75, 0x48, 0x8B, 0x15, 0x34, 0x7F, 0x28, 0x03};
+inline constexpr uint8_t kDrsEnable502Bytes[] = {
+    0x80, 0x3D, 0xC9, 0x87, 0x31, 0x03, 0x00, 0x75, 0x7C, 0x83, 0xF8, 0x05,
+    0x75, 0x48, 0x8B, 0x15, 0x24, 0x6B, 0x2F, 0x03};
+// UpdateDrs: mov ecx,[LevelCount]; level = trunc((count - 1) * percentage);
+// SetLevel(level * 100, 0).
+inline constexpr uint8_t kDrsLevel501Bytes[] = {
+    0x8B, 0x0D, 0xCE, 0x97, 0x28, 0x03, 0x33, 0xD2, 0xFF, 0xC9, 0xC5, 0xF8,
+    0x57, 0xC0, 0xC4, 0xE1, 0xFA, 0x2A, 0xC1, 0xC5, 0xFA, 0x59, 0xCA, 0xC4,
+    0xE1, 0xFA, 0x2C, 0xC1, 0x6B, 0xC8, 0x64, 0xE8, 0x3C, 0xF6, 0xFF, 0xFF};
+inline constexpr uint8_t kDrsLevel501cBytes[] = {
+    0x8B, 0x0D, 0x4E, 0x7E, 0x28, 0x03, 0x33, 0xD2, 0xFF, 0xC9, 0xC5, 0xF8,
+    0x57, 0xC0, 0xC4, 0xE1, 0xFA, 0x2A, 0xC1, 0xC5, 0xFA, 0x59, 0xCA, 0xC4,
+    0xE1, 0xFA, 0x2C, 0xC1, 0x6B, 0xC8, 0x64, 0xE8, 0x3C, 0xF6, 0xFF, 0xFF};
+inline constexpr uint8_t kDrsLevel502Bytes[] = {
+    0x8B, 0x0D, 0x3E, 0x6A, 0x2F, 0x03, 0x33, 0xD2, 0xFF, 0xC9, 0xC5, 0xF8,
+    0x57, 0xC0, 0xC4, 0xE1, 0xFA, 0x2A, 0xC1, 0xC5, 0xFA, 0x59, 0xCA, 0xC4,
+    0xE1, 0xFA, 0x2C, 0xC1, 0x6B, 0xC8, 0x64, 0xE8, 0x3C, 0xF6, 0xFF, 0xFF};
+// SetLevel: mov r9d,[CurrentLevel]; xor r10b,r10b.
+inline constexpr uint8_t kDrsCurrent501Bytes[] = {
+    0x44, 0x8B, 0x0D, 0x1C, 0xA1, 0x28, 0x03, 0x45, 0x32, 0xD2};
+inline constexpr uint8_t kDrsCurrent501cBytes[] = {
+    0x44, 0x8B, 0x0D, 0x9C, 0x87, 0x28, 0x03, 0x45, 0x32, 0xD2};
+inline constexpr uint8_t kDrsCurrent502Bytes[] = {
+    0x44, 0x8B, 0x0D, 0x8C, 0x73, 0x2F, 0x03, 0x45, 0x32, 0xD2};
+// SetLevel: mov eax,[MaxHeight]; lea r8,[RenderHeight]; mov r9d,[MaxWidth];
+// lea rdx,[RenderWidth]; mov [rsp+0x20],eax.
+inline constexpr uint8_t kDrsSize501Bytes[] = {
+    0x8B, 0x05, 0x93, 0xA0, 0x28, 0x03, 0x4C, 0x8D, 0x05, 0x84, 0xA0, 0x28,
+    0x03, 0x44, 0x8B, 0x0D, 0x81, 0xA0, 0x28, 0x03, 0x48, 0x8D, 0x15, 0x72,
+    0xA0, 0x28, 0x03, 0x89, 0x44, 0x24, 0x20};
+inline constexpr uint8_t kDrsSize501cBytes[] = {
+    0x8B, 0x05, 0x13, 0x87, 0x28, 0x03, 0x4C, 0x8D, 0x05, 0x04, 0x87, 0x28,
+    0x03, 0x44, 0x8B, 0x0D, 0x01, 0x87, 0x28, 0x03, 0x48, 0x8D, 0x15, 0xF2,
+    0x86, 0x28, 0x03, 0x89, 0x44, 0x24, 0x20};
+inline constexpr uint8_t kDrsSize502Bytes[] = {
+    0x8B, 0x05, 0x03, 0x73, 0x2F, 0x03, 0x4C, 0x8D, 0x05, 0xF4, 0x72, 0x2F,
+    0x03, 0x44, 0x8B, 0x0D, 0xF1, 0x72, 0x2F, 0x03, 0x48, 0x8D, 0x15, 0xE2,
+    0x72, 0x2F, 0x03, 0x89, 0x44, 0x24, 0x20};
+// SetLevel: sub eax,[MinWidth]; imul eax,r9d; xor edx,edx; div r10d.
+inline constexpr uint8_t kDrsMinWidth501Bytes[] = {
+    0x2B, 0x05, 0x4F, 0xA0, 0x28, 0x03, 0x41, 0x0F, 0xAF, 0xC1, 0x33, 0xD2,
+    0x41, 0xF7, 0xF2};
+inline constexpr uint8_t kDrsMinWidth501cBytes[] = {
+    0x2B, 0x05, 0xCF, 0x86, 0x28, 0x03, 0x41, 0x0F, 0xAF, 0xC1, 0x33, 0xD2,
+    0x41, 0xF7, 0xF2};
+inline constexpr uint8_t kDrsMinWidth502Bytes[] = {
+    0x2B, 0x05, 0xBF, 0x72, 0x2F, 0x03, 0x41, 0x0F, 0xAF, 0xC1, 0x33, 0xD2,
+    0x41, 0xF7, 0xF2};
+// SetLevel: mov eax,[MaxHeight]; sub eax,[MinHeight]; imul eax,r9d.
+inline constexpr uint8_t kDrsMinHeight501Bytes[] = {
+    0x8B, 0x05, 0x27, 0xA0, 0x28, 0x03, 0x2B, 0x05, 0x29, 0xA0, 0x28, 0x03,
+    0x41, 0x0F, 0xAF, 0xC1};
+inline constexpr uint8_t kDrsMinHeight501cBytes[] = {
+    0x8B, 0x05, 0xA7, 0x86, 0x28, 0x03, 0x2B, 0x05, 0xA9, 0x86, 0x28, 0x03,
+    0x41, 0x0F, 0xAF, 0xC1};
+inline constexpr uint8_t kDrsMinHeight502Bytes[] = {
+    0x8B, 0x05, 0x97, 0x72, 0x2F, 0x03, 0x2B, 0x05, 0x99, 0x72, 0x2F, 0x03,
+    0x41, 0x0F, 0xAF, 0xC1};
+// Percentage getter: vmovss xmm0,[Percentage]; add rsp,0x28; ret.
+inline constexpr uint8_t kDrsPercentage501Bytes[] = {
+    0xC5, 0xFA, 0x10, 0x05, 0x8A, 0xEC, 0xEB, 0x02, 0x48, 0x83, 0xC4, 0x28,
+    0xC3};
+inline constexpr uint8_t kDrsPercentage501cBytes[] = {
+    0xC5, 0xFA, 0x10, 0x05, 0x4A, 0xE6, 0xEB, 0x02, 0x48, 0x83, 0xC4, 0x28,
+    0xC3};
+inline constexpr uint8_t kDrsPercentage502Bytes[] = {
+    0xC5, 0xFA, 0x10, 0x05, 0xE2, 0xCD, 0xF2, 0x02, 0x48, 0x83, 0xC4, 0x28,
+    0xC3};
+// Frame builder: call UpdateDrs; test al,al; je.
+inline constexpr uint8_t kDrsCall501Bytes[] = {
+    0xE8, 0x71, 0xB0, 0x28, 0x00, 0x84, 0xC0, 0x74, 0x2E};
+inline constexpr uint8_t kDrsCall501cBytes[] = {
+    0xE8, 0x91, 0xAE, 0x28, 0x00, 0x84, 0xC0, 0x74, 0x2E};
+inline constexpr uint8_t kDrsCall502Bytes[] = {
+    0xE8, 0x53, 0xFA, 0x28, 0x00, 0x84, 0xC0, 0x74, 0x29};
+// Order of the sites below.
+enum DrsSite : size_t {
+    kDrsSiteAaType, kDrsSiteEnable, kDrsSiteLevel, kDrsSiteCurrent, kDrsSiteSize,
+    kDrsSiteMinWidth, kDrsSiteMinHeight, kDrsSitePercentage, kDrsSiteCall, kDrsSiteCount,
+};
+inline constexpr CodeSite kDrsCode501[] = {
+    {0x01EA5AAD, sig(kDrsAaType501Bytes)},
+    {0x01EA5B00, sig(kDrsEnable501Bytes)},
+    {0x01EA5C00, sig(kDrsLevel501Bytes)},
+    {0x01EA528D, sig(kDrsCurrent501Bytes)},
+    {0x01EA532F, sig(kDrsSize501Bytes)},
+    {0x01EA5377, sig(kDrsMinWidth501Bytes)},
+    {0x01EA539B, sig(kDrsMinHeight501Bytes)},
+    {0x0228F37E, sig(kDrsPercentage501Bytes)},
+    {0x01C1A9EA, sig(kDrsCall501Bytes)},
+};
+inline constexpr CodeSite kDrsCode501c[] = {
+    {0x01EA547D, sig(kDrsAaType501cBytes)},
+    {0x01EA54D0, sig(kDrsEnable501cBytes)},
+    {0x01EA55D0, sig(kDrsLevel501cBytes)},
+    {0x01EA4C5D, sig(kDrsCurrent501cBytes)},
+    {0x01EA4CFF, sig(kDrsSize501cBytes)},
+    {0x01EA4D47, sig(kDrsMinWidth501cBytes)},
+    {0x01EA4D6B, sig(kDrsMinHeight501cBytes)},
+    {0x0228DA0E, sig(kDrsPercentage501cBytes)},
+    {0x01C1A59A, sig(kDrsCall501cBytes)},
+};
+inline constexpr CodeSite kDrsCode502[] = {
+    {0x01EB2E3D, sig(kDrsAaType502Bytes)},
+    {0x01EB2E90, sig(kDrsEnable502Bytes)},
+    {0x01EB2F90, sig(kDrsLevel502Bytes)},
+    {0x01EB261D, sig(kDrsCurrent502Bytes)},
+    {0x01EB26BF, sig(kDrsSize502Bytes)},
+    {0x01EB2707, sig(kDrsMinWidth502Bytes)},
+    {0x01EB272B, sig(kDrsMinHeight502Bytes)},
+    {0x0229B7AE, sig(kDrsPercentage502Bytes)},
+    {0x01C23398, sig(kDrsCall502Bytes)},
+};
+inline constexpr PerRemaster<CodeSites> kDrsCode{
+    {sites(kDrsCode501), sites(kDrsCode501c), sites(kDrsCode502)}};
+// 5.02 only: after a level change the frame builder invalidates the history of
+// a temporal pass: mov rcx,[renderer]; mov rax,[rcx]; call [rax+0x368] (render
+// surfaces); or dword ptr [rax+0x398],2. The pass (0x01C3ECE0) clears the bit
+// when it ran, so the second eye of a pair would not see it. 5.01 and 5.01c
+// set the bit on every render, changed or not: nothing to repeat there.
+inline constexpr uint8_t kDrsHistoryReset502Bytes[] = {
+    0x48, 0x8B, 0x0D, 0x9E, 0x2F, 0xEB, 0x03, 0x48, 0x8B, 0x01, 0xFF, 0x90,
+    0x68, 0x03, 0x00, 0x00, 0x83, 0x88, 0x98, 0x03, 0x00, 0x00, 0x02};
+inline constexpr PerRemaster<CodeSite> kDrsHistoryReset{
+    {{0, {}}, {0, {}}, {0x01C233B3, sig(kDrsHistoryReset502Bytes)}}};
+
 // [PERF:CPU-MEASUREMENT 2/5] REDengine's job wait (5.01 0x141D53740): spins
 // with pause backoff, then SwitchToThread, then sleeps 1 ms, until the job
 // counter at (*handle)+0x10 reaches zero. The staged-object wait (5.01
@@ -1167,6 +1330,8 @@ inline constexpr Entry kEntries[] = {
     {"TransformToEuler", 0x002C9C30, {{0x003B2540, 0x003B36C0, 0x003B2680}},
         {{sig(kTransformToEuler501Bytes), sig(kTransformToEuler501Bytes),
             sig(kTransformToEuler501Bytes)}}},
+    {"UpdateDrs", 0, {{0x01EA5A60, 0x01EA5430, 0x01EB2DF0}},
+        {{sig(kDrsUpdate501Bytes), sig(kDrsUpdate501cBytes), sig(kDrsUpdate502Bytes)}}},
 };
 static_assert(sizeof(kEntries) / sizeof(kEntries[0]) ==
     static_cast<size_t>(Function::Count));
@@ -1271,7 +1436,46 @@ enum class Value : size_t {
     ShadowFrameCascadeParams,
     ShadowFrameEnabled,
     ShadowFrameCasterFlags,
+    // The engine's dynamic resolution (5.x only): RVAs of its globals, each
+    // also decoded from the code (kDrsGlobalReferences).
+    DrsEnable,                    // bool: [Rendering/DRS] Enable
+    DrsPercentage,                // float: level (0..1); below 0 = the engine's own controller
+    DrsCurrentLevel,              // int: current level * 100
+    DrsSavedLevel,                // int: level * 100 to restore after a menu render, or -1
+    DrsRenderWidth,               // int: current render size
+    DrsRenderHeight,
+    DrsMaxWidth,                  // int: size of the highest level (the output size)
+    DrsMaxHeight,
+    DrsMinWidth,                  // int: size of level 0
+    DrsMinHeight,
+    DrsLevelCount,                // int
+    DrsAntiAliasingType,          // int: anti-aliasing of the current render (5 = FSR)
     Count,
+};
+
+// Where kDrsCode (and UpdateDrs's own bytes) name a global: the offset of the
+// RIP displacement in the site's bytes and the offset the instruction ends at.
+struct DrsGlobalReference {
+    Value value;
+    size_t site;  // DrsSite, or kDrsSiteCount for UpdateDrs's own bytes
+    size_t displacement;
+    size_t instruction_end;
+};
+inline constexpr DrsGlobalReference kDrsGlobalReferences[] = {
+    {Value::DrsSavedLevel, kDrsSiteCount, 27, 35},
+    {Value::DrsAntiAliasingType, kDrsSiteAaType, 2, 6},
+    {Value::DrsEnable, kDrsSiteEnable, 2, 7},
+    {Value::DrsMaxHeight, kDrsSiteEnable, 16, 20},
+    {Value::DrsLevelCount, kDrsSiteLevel, 2, 6},
+    {Value::DrsCurrentLevel, kDrsSiteCurrent, 3, 7},
+    {Value::DrsMaxHeight, kDrsSiteSize, 2, 6},
+    {Value::DrsRenderHeight, kDrsSiteSize, 9, 13},
+    {Value::DrsMaxWidth, kDrsSiteSize, 16, 20},
+    {Value::DrsRenderWidth, kDrsSiteSize, 23, 27},
+    {Value::DrsMinWidth, kDrsSiteMinWidth, 2, 6},
+    {Value::DrsMaxHeight, kDrsSiteMinHeight, 2, 6},
+    {Value::DrsMinHeight, kDrsSiteMinHeight, 8, 12},
+    {Value::DrsPercentage, kDrsSitePercentage, 4, 8},
 };
 
 struct ValueEntry {
@@ -1426,6 +1630,19 @@ inline constexpr ValueEntry kValues[] = {
     {"ShadowFrameCascadeParams", 0, {{0xF59C, 0xF59C, 0xF82C}}},
     {"ShadowFrameEnabled", 0, {{0xF5E4, 0xF5E4, 0xF874}}},
     {"ShadowFrameCasterFlags", 0, {{0xF628, 0xF628, 0xF8B8}}},
+    // [FEATURE:REMASTER-VR-DRS 1/6] See kDrsCode.
+    {"DrsEnable", 0, {{0x0514A198, 0x051481E8, 0x051CB660}}},
+    {"DrsPercentage", 0, {{0x0514E010, 0x0514C060, 0x051C8598}}},
+    {"DrsCurrentLevel", 0, {{0x0512F3B0, 0x0512D400, 0x051A99B0}}},
+    {"DrsSavedLevel", 0, {{0x0512F3B4, 0x0512D404, 0x051A99B4}}},
+    {"DrsRenderWidth", 0, {{0x0512F3BC, 0x0512D40C, 0x051A99BC}}},
+    {"DrsRenderHeight", 0, {{0x0512F3C0, 0x0512D410, 0x051A99C0}}},
+    {"DrsMaxWidth", 0, {{0x0512F3C4, 0x0512D414, 0x051A99C4}}},
+    {"DrsMaxHeight", 0, {{0x0512F3C8, 0x0512D418, 0x051A99C8}}},
+    {"DrsMinWidth", 0, {{0x0512F3CC, 0x0512D41C, 0x051A99CC}}},
+    {"DrsMinHeight", 0, {{0x0512F3D0, 0x0512D420, 0x051A99D0}}},
+    {"DrsLevelCount", 0, {{0x0512F3D4, 0x0512D424, 0x051A99D4}}},
+    {"DrsAntiAliasingType", 0, {{0x0512F3EC, 0x0512D43C, 0x051A99EC}}},
 };
 static_assert(sizeof(kValues) / sizeof(kValues[0]) == static_cast<size_t>(Value::Count));
 
@@ -1468,7 +1685,7 @@ struct CodeCheck {
     uintptr_t rva;
     Signature bytes;
 };
-inline constexpr size_t kMaxCodeChecks = 128;
+inline constexpr size_t kMaxCodeChecks = 160;
 struct CodeCheckList {
     CodeCheck checks[kMaxCodeChecks];
     size_t count;
@@ -1484,6 +1701,9 @@ struct KnownGap {
 inline constexpr KnownGap kKnownGaps[] = {
     // No Wine gate in front of Streamline any more: the bypass is not needed.
     {game_build::Build::Remaster502, "StreamlineWineGate"},
+    // These frame builders reset that history on every render (kDrsHistoryReset).
+    {game_build::Build::Remaster501, "DrsHistoryReset"},
+    {game_build::Build::Remaster501c, "DrsHistoryReset"},
 };
 
 constexpr bool same_name(const char* a, const char* b) {
@@ -1614,6 +1834,8 @@ constexpr CodeCheckList code_checks(game_build::Build build) {
         at(build, kDecalUpdateTransform).bytes);
     add("StreamlineWineGate", at(build, kStreamlineWineGate).rva,
         at(build, kStreamlineWineGate).bytes);
+    add_sites("DrsCode", at(build, kDrsCode));
+    add("DrsHistoryReset", at(build, kDrsHistoryReset).rva, at(build, kDrsHistoryReset).bytes);
     return list;
 }
 
