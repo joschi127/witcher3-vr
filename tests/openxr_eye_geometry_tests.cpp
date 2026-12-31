@@ -929,6 +929,38 @@ void test_asymmetric_hud_source_shift() {
         "asymmetric HUD rejects zero scale");
 }
 
+void test_per_eye_calibrated_symmetric_envelope() {
+    // Per-eye factory-calibrated asymmetric FOVs (e.g. Steam Frame): eye 1 is
+    // slightly wider than eye 0 in both axes, so scaling eye 0's span alone by
+    // 1 / cover_fraction leaves eye 1 outside the symmetric content envelope.
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const XrFovf eye0{
+        -54.0f * kDegToRad, 46.0f * kDegToRad,
+        52.0f * kDegToRad, -44.0f * kDegToRad};
+    const XrFovf eye1{
+        -46.0f * kDegToRad, 56.0f * kDegToRad,
+        54.0f * kDegToRad, -44.0f * kDegToRad};
+    const float base_span_x = std::tan(eye0.angleRight) - std::tan(eye0.angleLeft);
+    const float base_span_y = std::tan(eye0.angleUp) - std::tan(eye0.angleDown);
+    float scale_x = 0.0f;
+    float scale_y = 0.0f;
+    require(eye_geometry::derive_symmetric_envelope_pair_scales(
+        eye0, eye1, base_span_x, base_span_y, scale_x, scale_y),
+        "per-eye calibrated pair scales succeed");
+    const float half_x = std::atan(base_span_x * scale_x * 0.5f);
+    const float half_y = std::atan(base_span_y * scale_y * 0.5f);
+    const XrFovf content_fov{-half_x, half_x, half_y, -half_y};
+    const XrRect2Di full_rect{{0, 0}, {2480, 2472}};
+    eye_geometry::SymmetricEyeSubimage sub0{};
+    eye_geometry::SymmetricEyeSubimage sub1{};
+    require(eye_geometry::derive_symmetric_eye_subimage(
+        content_fov, eye0, full_rect, sub0),
+        "per-eye calibrated symmetric subimage eye 0");
+    require(eye_geometry::derive_symmetric_eye_subimage(
+        content_fov, eye1, full_rect, sub1),
+        "per-eye calibrated symmetric subimage eye 1");
+}
+
 } // namespace
 
 int main() {
@@ -946,6 +978,7 @@ int main() {
     test_asymmetric_presentation_scale();
     test_strict_stereo_final_presentation_scale();
     test_asymmetric_hud_source_shift();
+    test_per_eye_calibrated_symmetric_envelope();
     if (failures != 0) {
         std::fprintf(stderr, "%d eye-geometry test(s) failed\n", failures);
         return 1;

@@ -2248,9 +2248,25 @@ ProducerProjectionScales producer_projection_scales(
         }
     }
     const float cover_scale = producer_render_fov_scale();
-    return {
+    ProducerProjectionScales scales{
         cover_scale * presentation_scale,
         cover_scale * presentation_scale};
+    // Ensure the centered symmetric envelope covers both eyes' runtime FOVs
+    // when per-eye factory calibration makes one eye wider than eye 0 (#42).
+    if (g_xr_views.size() >= 2) {
+        float pair_min_x = 0.0f;
+        float pair_min_y = 0.0f;
+        if (w3vr::openxr_eye_geometry::derive_symmetric_envelope_pair_scales(
+                g_xr_views[0].fov, g_xr_views[1].fov,
+                horizontal_span, vertical_span,
+                pair_min_x, pair_min_y)) {
+            scales.horizontal = std::max(
+                scales.horizontal, pair_min_x * presentation_scale);
+            scales.vertical = std::max(
+                scales.vertical, pair_min_y * presentation_scale);
+        }
+    }
+    return scales;
 }
 
 bool ensure_stereo_eye_cache(const D3D12_RESOURCE_DESC& source_desc);

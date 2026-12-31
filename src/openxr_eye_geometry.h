@@ -130,6 +130,18 @@ bool derive_symmetric_eye_subimage(
     const XrRect2Di& content_rect,
     SymmetricEyeSubimage& subimage);
 
+// Computes the minimum horizontal and vertical producer scales relative to a
+// base eye's tangent span so a centered symmetric projection contains both
+// runtime eyes (including per-eye factory-calibrated asymmetric FOVs where
+// eye 1 is wider than eye 0).
+bool derive_symmetric_envelope_pair_scales(
+    const XrFovf& eye0_fov,
+    const XrFovf& eye1_fov,
+    float base_horizontal_span,
+    float base_vertical_span,
+    float& min_horizontal_scale,
+    float& min_vertical_scale);
+
 // Converts a legacy left-eye source-pixel shift, captured on a parallel-view
 // reference headset, into the inverse physical distance of a cyclopean HUD
 // plane. A negative left-eye shift produces a positive distance in front of

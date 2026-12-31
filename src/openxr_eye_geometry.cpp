@@ -570,6 +570,44 @@ bool derive_symmetric_eye_subimage(
     return true;
 }
 
+bool derive_symmetric_envelope_pair_scales(
+    const XrFovf& eye0_fov,
+    const XrFovf& eye1_fov,
+    float base_horizontal_span,
+    float base_vertical_span,
+    float& min_horizontal_scale,
+    float& min_vertical_scale) {
+    if (!std::isfinite(base_horizontal_span) ||
+        !std::isfinite(base_vertical_span) ||
+        base_horizontal_span <= 0.01f || base_vertical_span <= 0.01f) {
+        return false;
+    }
+    const XrFovf eyes[2]{eye0_fov, eye1_fov};
+    float required_half_x = 0.0f;
+    float required_half_y = 0.0f;
+    for (const auto& eye : eyes) {
+        const float left = std::tan(eye.angleLeft);
+        const float right = std::tan(eye.angleRight);
+        const float down = std::tan(eye.angleDown);
+        const float up = std::tan(eye.angleUp);
+        if (!std::isfinite(left) || !std::isfinite(right) ||
+            !std::isfinite(down) || !std::isfinite(up) ||
+            right - left <= 0.01f || up - down <= 0.01f) {
+            return false;
+        }
+        required_half_x = std::max(required_half_x, std::max(-left, right));
+        required_half_y = std::max(required_half_y, std::max(-down, up));
+    }
+    if (required_half_x <= 0.001f || required_half_y <= 0.001f) {
+        return false;
+    }
+    min_horizontal_scale = std::clamp(
+        2.0f * required_half_x / base_horizontal_span, 0.01f, 2.5f);
+    min_vertical_scale = std::clamp(
+        2.0f * required_half_y / base_vertical_span, 0.01f, 2.5f);
+    return true;
+}
+
 float inverse_hud_distance_from_parallel_reference(
     float left_eye_shift_px,
     float hud_size,
