@@ -1423,7 +1423,7 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
 - Scope: applies to the FidelityFX loader / FSR 3.1+ path (`amd_fidelityfx_loader_dx12.dll`, e.g.
   AMD GPUs on Windows). On GPUs that use the game's built-in FSR 2 path, the game skips `ffxQuery`
   and keeps the in-game FSR quality preset.
-- Launcher: adds an `FSR Scale (5.x)` dropdown (`Game preset`, `100% (Native)` down to `55%` in 5%
+- Launcher: adds an `FSR Scale (5.x)` dropdown (`Game preset`, `100% (Native AA)` down to `55%` in 5%
   steps), enabled only on 5.x in Stereo with FSR per eye selected.
 - Verification:
   - Unit tests (`ctest`): 103/103 passed (including new `remaster_fsr_render_scale_policy_tests` and
@@ -1433,5 +1433,14 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
       times (`render=1426x1173 -> 1820x1496`), crisp eye images.
     - `FS2` (`0.85`, unpaced benchmark): 117.1 fps (8.54 ms/pair, +17.3% / -1.48 ms vs Native AA).
     - `FS3` (`0.90`, unpaced benchmark): 111.7 fps (8.95 ms/pair, +11.9% / -1.07 ms vs Native AA).
-- Open: headset check on 5.02 (85% / 90% image quality and smoothness in Virtual Desktop); 5.01 and
-  4.04 headless regression runs.
+  - Headset verification (2026-12-31, 5.02, Pico 4 over Virtual Desktop High `2140x1760`, RX 7900 XTX):
+    - Outdoor route (forest/meadows -> water -> multi-NPC combat at an abandoned site): 100% Native
+      AA ran 86–89 fps outdoors and dipped to 74.2 fps in combat (noticeable stutter); 90% held
+      89.8 fps outdoors and ~83.2 fps in combat; 85% held 89.8 fps outdoors and ~86.0 fps in combat
+      (min 83.9 fps) with barely any visual difference vs 90% (sweet spot); 80% gained only ~1 fps
+      further (~87.1 fps) while looking noticeably softer. At 72 Hz, 100% Native AA stayed locked at
+      71.8–71.9 fps throughout including combat.
+    - Crow's Perch town walk (90 Hz, 85%): median 77.8 fps (mostly 70–85 fps, min 68.2 fps); heavy
+      mixed load (~2100 draws/eye, ~30k animated components, +1 ms CPU stage waits + 6.0–7.35 ms/eye
+      GPU wait), much smoother than 100% Native AA.
+- Open: 5.01 and 4.04 headless regression runs.

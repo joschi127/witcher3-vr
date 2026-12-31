@@ -180,7 +180,7 @@ int SpectatorFovIndex(float fov) {
 constexpr std::array<float, 10> kRemasterFsrScaleValues{
     0.0f, 1.00f, 0.95f, 0.90f, 0.85f, 0.80f, 0.75f, 0.70f, 0.60f, 0.55f};
 constexpr std::array<const wchar_t*, 10> kRemasterFsrScaleLabels{
-    L"Game preset", L"100%", L"95%", L"90%", L"85%", L"80%",
+    L"Game preset", L"100% (Native AA)", L"95%", L"90%", L"85%", L"80%",
     L"75%", L"70%", L"60%", L"55%"};
 
 int RemasterFsrScaleIndex(float scale) {
