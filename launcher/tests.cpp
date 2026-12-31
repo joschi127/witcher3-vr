@@ -288,9 +288,9 @@ void TestRemasteredAndOptionalAfw(const w3vr::ConfigPaths& paths) {
         "FSR render scale 0 loads back as 0.0f");
 
     // FSR scale choices: labels and order of the launcher's combo box.
-    const std::array<std::wstring_view, 13> fsr_scale_labels{
+    const std::array<std::wstring_view, 14> fsr_scale_labels{
         L"Game preset", L"85-100% (Dynamic)", L"75-100% (Dynamic)",
-        L"65-100% (Dynamic)", L"100% (Native AA)", L"95%", L"90%", L"85%",
+        L"65-100% (Dynamic)", L"50-75% (Dynamic)", L"100% (Native AA)", L"95%", L"90%", L"85%",
         L"80%", L"75%", L"70%", L"60%", L"55%"};
     Require(w3vr::kFsrScaleChoices.size() == fsr_scale_labels.size(),
         "FSR scale choice count");
@@ -300,12 +300,14 @@ void TestRemasteredAndOptionalAfw(const w3vr::ConfigPaths& paths) {
         Require(choice.label == fsr_scale_labels[i], "FSR scale choice label and order");
         state.remaster_fsr_render_scale = choice.fixed_scale;
         state.remaster_fsr_render_scale_min = choice.dynamic_min;
-        state.remaster_fsr_render_scale_max = 1.0f;
+        state.remaster_fsr_render_scale_max = choice.dynamic_max;
         Require(w3vr::BuildUpdatedDocuments(paths, state, vr, game, error),
             "FSR scale choice documents build");
         const bool dynamic = choice.dynamic_min > 0.0f;
+        const std::string expected_max =
+            choice.dynamic_max < 0.999f ? "0.750" : "1.000";
         Require((vr.Get("engine", "remaster_fsr_render_scale_min") == "0") == !dynamic &&
-                vr.Get("engine", "remaster_fsr_render_scale_max") == "1.000" &&
+                vr.Get("engine", "remaster_fsr_render_scale_max") == expected_max &&
                 (!dynamic || vr.Get("engine", "remaster_fsr_render_scale") == "0"),
             "FSR scale choice writes the dynamic keys");
         Write(paths.vr_ini, vr.Serialize());

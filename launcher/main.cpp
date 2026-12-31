@@ -739,7 +739,7 @@ bool CaptureState(LauncherState& state, std::wstring& error,
             w3vr::kFsrScaleChoices[static_cast<size_t>(fsr_scale_index)];
         state.remaster_fsr_render_scale = choice.fixed_scale;
         state.remaster_fsr_render_scale_min = choice.dynamic_min;
-        state.remaster_fsr_render_scale_max = 1.0f;
+        state.remaster_fsr_render_scale_max = choice.dynamic_max;
     } else {
         state.remaster_fsr_render_scale = g_app.custom_remaster_fsr_render_scale;
         state.remaster_fsr_render_scale_min = g_app.custom_remaster_fsr_render_scale_min;
