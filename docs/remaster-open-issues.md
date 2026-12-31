@@ -15,17 +15,6 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 ## Bugs
 
-### Distant water switches between blue and white depending on head pose
-- River seen from the Kaer Morhen balcony. It shows either blue or white. Holding the head still
-  keeps the current state; moving the head switches it. Some head poses show white in the left eye
-  and blue in the right (2026-10-15, with light shafts off, so the shafts are ruled out).
-- Not reproducible with the static null HMD (only the pose changes it). Does not occur on 4.04 at
-  the same spot. Not seen on Linux (2026-10-24, WiVRn, screen-space reflections off).
-- Suspect: a view-dependent water term (reflection probe selection, screen-space reflection or
-  water fog; 5.x adds `[PostProcess] WaterFogPerPixel=true`) that switches at a threshold of the
-  camera angle or position. Next steps: the same spot on Windows with the current settings and
-  driver; a test script with small `hmd` head movements on the balcony.
-
 ### Rare crashes at game start or exit
 - Seen occasionally while playing 5.01 (2026-11-15: one crash on exit, one access violation inside
   the game executable at start). Not reproducible so far and not attributed to the mod; to watch.
