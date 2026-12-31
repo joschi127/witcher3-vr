@@ -56,8 +56,8 @@ black, with or without the mod (see `remaster-port-status.md`, 2026-10-17).
 
 - **5.01c in a headset** (headless null-HMD run passed). 5.02 was checked in the headset with FSR
   per eye (Quality and Native AA, 2026-12-14); longer 5.02 playthrough coverage is still in progress.
-- **DLSS per eye on 5.02** (#35) and DLSS under Proton on 5.02 (5.02 no longer blocks Streamline
-  under Wine; the mod's bypass is not needed there).
+- **DLSS under Proton on 5.02** (5.02 no longer blocks Streamline under Wine; the mod's bypass is
+  not needed there. Windows DLSS per eye on 5.02 was confirmed in #35).
 - The cutscene camera light fix (`64b7aad`: camera-attached lights keep the cutscene camera's yaw
   instead of following the head; checked with the null HMD on 5.01 and 4.04): headset check on 5.x
   and 4.04.
