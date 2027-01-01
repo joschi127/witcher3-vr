@@ -403,7 +403,8 @@ Temporary builds and large files go to `tmp/` (ignored), not into the source tre
     larger subtitles and dialog choices for reading in VR (`[Hud] SubtitleScale=10`,
     `DialogChoiceScale=10`, `OnelinerScale=10`, the slider maximum).
   - One graphics quality preset, chosen in a dialog: VR Medium, VR High (default, the tested
-    baseline) or VR Ultra (experimental, untested in the headset). Each preset writes every key of
+    baseline) or VR Ultra (for very fast GPUs; headset test on 5.02: an RX 7900 XTX at 90 Hz stays
+    smooth only with dynamic FSR at its 65% floor). Each preset writes every key of
     one level of the game's quality options (`Virtual_*OptionVar` in `graphics.xml`, identical on
     5.01 and 5.02): textures, level of detail, water, terrain, shadows, grass density, foliage
     visibility, number of NPCs and GTAO quality. The game menu then shows normal levels instead of

@@ -20,4 +20,7 @@ made.
   upper scale while the GPU keeps up with the headset's refresh rate, lowers the internal scale in
   5% steps in demanding scenes and raises it again after about two seconds of headroom. Both eyes
   always use the same scale. Off by default; same FSR path as the fixed scale above.
+- **"VR Ultra" preset no longer marked experimental.** Tested in the headset on 5.02 (RX 7900 XTX,
+  Pico 4 over Virtual Desktop, 90 Hz): smooth with `65-100% (Dynamic)`, but the scale stays at 65%,
+  so VR High with `75-100% (Dynamic)` looks sharper on that GPU.
 

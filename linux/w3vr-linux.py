@@ -142,7 +142,7 @@ REMASTER_VR_SETTINGS = (
 )
 # Graphics quality presets (kPresetMedium/High/Ultra in launcher/config.cpp; the contract test keeps them equal).
 # Each preset writes every key of one game option level from graphics.xml (identical on 5.01 and 5.02), so the
-# game menu shows that level instead of "Custom". 'high' is the tested VR baseline, 'ultra' is untested in VR.
+# game menu shows that level instead of "Custom". 'high' is the tested VR baseline, 'ultra' needs a very fast GPU.
 REMASTER_VR_PRESETS = {
     # VR Medium
     'medium': (
@@ -1983,7 +1983,7 @@ def build_parser():
     sp.add_argument('--reset-settings', action='store_true', help='re-apply the VR graphics template to dx12user.settings')
     sp.add_argument('--graphics-preset', choices=['medium', 'high', 'ultra', 'keep'], default='high',
                     help='5.x: graphics quality levels to write: high = tested VR baseline (default), medium = for '
-                         'slower GPUs, ultra = the game\'s Ultra level (untested in VR), keep = leave them as they are')
+                         'slower GPUs, ultra = the game\'s Ultra level (very fast GPUs only), keep = leave them as they are')
     sp.add_argument('--force', action='store_true', help='configure even if witcher3.exe is an unknown build')
     sp.add_argument('--dry-run', action='store_true')
     sp = sub.add_parser('launch-options')

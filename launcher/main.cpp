@@ -1065,9 +1065,10 @@ void ConfigureRemasteredSettingsForVr() {
         {kPresetMedium, L"VR Medium\n"
             L"Every quality option on Medium, for GPUs that do not reach the "
             L"headset's frame rate with VR High."},
-        {kPresetUltra, L"VR Ultra (experimental)\n"
-            L"Every quality option on the game's Ultra level. Not tested in the "
-            L"headset yet; needs a very fast GPU."},
+        {kPresetUltra, L"VR Ultra\n"
+            L"Every quality option on the game's Ultra level; needs a very fast "
+            L"GPU. An RX 7900 XTX stays smooth at 90 Hz only with dynamic FSR "
+            L"down to 65%, so VR High usually looks sharper."},
     };
     TASKDIALOGCONFIG dialog{sizeof(dialog)};
     dialog.hwndParent = g_app.window;

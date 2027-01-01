@@ -2414,8 +2414,8 @@ bool ConfigureRemasteredGameSettingsForVr(
     // level (graphics.xml, identical on 5.01 and 5.02), so the game menu shows
     // that level instead of "Custom" and the result does not depend on the
     // previous settings. VR High is the tested baseline (the 4.04 VR profile's
-    // levels with High textures); VR Ultra is the game's Ultra level, untested
-    // in the headset.
+    // levels with High textures); VR Ultra is the game's Ultra level (headset
+    // test on 5.02: an RX 7900 XTX needs dynamic FSR at 65% for 90 Hz).
     static constexpr Setting kPresetMedium[] = {
         // Textures: Medium
         {"TextureStreaming", "MaxResidentMipMap", "6"},
