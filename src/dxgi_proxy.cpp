@@ -45,6 +45,7 @@
 #include "native_asymmetric_transport_policy.h"
 #include "optiscaler_jitter_policy.h"
 #include "pipeline_flight_recorder.h"
+#include "gpu_pass_profile_policy.h"
 #include "prefix_hook.h"
 #include "call_site_hook.h"
 #include "hotkey_name.h"
@@ -732,6 +733,9 @@ struct Config {
     // [perf] shadow_profile times the shadow stages per eye in the VRS census.
     int remaster_shadow_pair_reuse{};
     bool perf_shadow_profile{false};
+    // [FEATURE:GPU-PASS-PROFILE] [perf] gpu_pass_profile: GPU time per pass
+    // category and eye in the VRS census log (needs the VRS detours, mode=3).
+    bool perf_gpu_pass_profile{false};
     // 5.01 strict Stereo: _pair_jitter gives both eye renders of a pair the
     // same temporal jitter sample, advancing once per pair, so each eye's own
     // DLSS history sees the whole Halton sequence; _pair_noise does the same
@@ -16051,6 +16055,8 @@ struct VrsPipelineSlot {
     std::atomic<uint64_t> rtv_formats{};
     std::atomic<uint64_t> vs_hash{};
     std::atomic<uint64_t> ps_hash{};
+    // [FEATURE:GPU-PASS-PROFILE] w3vr::gpu_pass_profile::Category.
+    std::atomic<uint8_t> profile_category{};
 };
 std::array<VrsPipelineSlot, kVrsPipelineSlotCount> g_vrs_pipeline_slots{};
 std::atomic<uint32_t> g_vrs_pipeline_table_misses{};
@@ -16091,6 +16097,8 @@ void store_vrs_pipeline_slot(
     g_vrs_pipeline_table_misses.fetch_add(1, std::memory_order_relaxed);
 }
 
+VrsPipelineSlot* find_vrs_pipeline_slot(const ID3D12PipelineState* pipeline);
+
 void note_vrs_graphics_pipeline(
     ID3D12PipelineState* pipeline,
     const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc) {
@@ -16108,6 +16116,12 @@ void note_vrs_graphics_pipeline(
     store_vrs_pipeline_slot(pipeline, pipeline_class, layout, rtv_formats,
         classified ? hash_shader_bytecode(desc.VS) : 0,
         classified ? hash_shader_bytecode(desc.PS) : 0);
+    if (auto* slot = find_vrs_pipeline_slot(pipeline)) {
+        slot->profile_category.store(static_cast<uint8_t>(
+            w3vr::gpu_pass_profile::classify_graphics(desc.NumRenderTargets,
+                static_cast<uint32_t>(desc.DSVFormat), desc.SampleDesc.Count,
+                rtv_formats)), std::memory_order_relaxed);
+    }
 }
 
 // Compute PSOs are bound with SetPipelineState too. They are recorded as
@@ -16115,6 +16129,10 @@ void note_vrs_graphics_pipeline(
 // no detour saw.
 void note_vrs_compute_pipeline(ID3D12PipelineState* pipeline) {
     store_vrs_pipeline_slot(pipeline, VrsPipelineClass::Excluded, 0, 0, 0, 0);
+    if (auto* slot = find_vrs_pipeline_slot(pipeline)) {
+        slot->profile_category.store(static_cast<uint8_t>(
+            w3vr::gpu_pass_profile::Category::Compute), std::memory_order_relaxed);
+    }
 }
 
 VrsPipelineSlot* find_vrs_pipeline_slot(const ID3D12PipelineState* pipeline) {
@@ -16227,6 +16245,10 @@ struct alignas(64) VrsCommandListSlot {
     std::array<std::atomic<uint64_t>, kVrsPipelineClassCount> binds{};
     std::atomic<uint64_t> rate_sets{};
     std::atomic<uint64_t> unknown_pso_binds{};
+    // [FEATURE:GPU-PASS-PROFILE] Serial of the list's open timestamp
+    // (kGppNone if none) and the category of the segment it starts.
+    uint64_t profile_open{~uint64_t{}};
+    uint8_t profile_category{};
 };
 std::array<VrsCommandListSlot, kVrsCommandListSlotCount>
     g_vrs_command_list_slots{};
@@ -16419,6 +16441,289 @@ void log_vrs_census_locked(uint64_t present) {
     log_async_anim_tick_census_locked(window_presents);
 }
 
+// [FEATURE:GPU-PASS-PROFILE 1/3] [perf] gpu_pass_profile=1 (with [vrs]
+// mode=3 and log=1; uniform_rate=1x1 keeps the image unchanged). Whenever the
+// category of the pipeline bound in an engine DIRECT list changes, a GPU
+// timestamp is written into that list, and Close writes the last one; each
+// segment between two timestamps is charged to the category that started it.
+// Work before a list's first bind (clears, copies) is not covered, nor lists
+// on other queues. Segments are split by the parity of the Present during
+// which they were recorded: the engine presents once per eye, so the two
+// parities are the two renders of an eye pair. Timestamps live in one ring;
+// the Present resolves everything allocated two Presents earlier (lists are
+// submitted by then) and reads it once the next resolve has also completed,
+// so a segment's end stamp is in the readback too. Missing or stale stamps
+// are rejected. Measurement only: it adds a few hundred EndQuery calls per eye.
+constexpr uint64_t kGppNone = ~uint64_t{};
+constexpr uint32_t kGppQueryBits = 16;
+constexpr uint32_t kGppQueries = 1u << kGppQueryBits;
+constexpr uint32_t kGppResolveSlots = 4;
+constexpr uint64_t kGppLogPresents = 600;
+
+struct GppEntry {
+    std::atomic<uint64_t> next{kGppNone};  // serial of the segment's end stamp
+    std::atomic<uint8_t> category{};
+    std::atomic<uint8_t> parity{};
+};
+
+struct GppResolve {
+    uint64_t begin{};
+    uint64_t end{};
+    uint64_t fence_value{};
+};
+
+struct GpuPassProfiler {
+    std::atomic<bool> ready{};
+    bool tried{};
+    ID3D12QueryHeap* heap{};
+    ID3D12Resource* readback{};
+    const uint64_t* ticks{};
+    ID3D12Fence* fence{};
+    uint64_t fence_value{};
+    uint64_t frequency{};
+    ID3D12CommandAllocator* allocators[kGppResolveSlots]{};
+    ID3D12GraphicsCommandList* lists[kGppResolveSlots]{};
+    uint64_t slot_fence[kGppResolveSlots]{};
+    std::atomic<uint64_t> next_serial{};
+    std::array<GppEntry, kGppQueries> entries{};
+    // Present thread only.
+    uint64_t marks[3]{};       // next_serial at the last three Presents
+    uint64_t resolved_upto{};  // serials below this were resolved
+    std::deque<GppResolve> pending;
+    w3vr::gpu_pass_profile::Window window;
+    uint64_t window_presents{};
+    uint64_t total_segments{};
+};
+GpuPassProfiler g_gpp;
+
+bool gpu_pass_profile_create() {
+    auto* device = g_d3d12_device;
+    auto* queue = g_command_queue;
+    if (device == nullptr || queue == nullptr || g_execute_command_lists == nullptr ||
+        FAILED(queue->GetTimestampFrequency(&g_gpp.frequency)) || g_gpp.frequency == 0) {
+        return false;
+    }
+    D3D12_QUERY_HEAP_DESC heap_desc{};
+    heap_desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    heap_desc.Count = kGppQueries;
+    D3D12_HEAP_PROPERTIES heap_properties{};
+    heap_properties.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = uint64_t{kGppQueries} * sizeof(uint64_t);
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    void* mapped{};
+    if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&g_gpp.heap))) ||
+        FAILED(device->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE,
+            &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&g_gpp.readback))) ||
+        FAILED(g_gpp.readback->Map(0, nullptr, &mapped)) || mapped == nullptr ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_gpp.fence)))) {
+        return false;
+    }
+    g_gpp.ticks = static_cast<const uint64_t*>(mapped);
+    for (uint32_t slot = 0; slot < kGppResolveSlots; ++slot) {
+        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                IID_PPV_ARGS(&g_gpp.allocators[slot]))) ||
+            FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                g_gpp.allocators[slot], nullptr, IID_PPV_ARGS(&g_gpp.lists[slot]))) ||
+            FAILED(g_gpp.lists[slot]->Close())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Recording thread of |command_list|; |slot| is the list's VRS record.
+void gpu_pass_profile_stamp(ID3D12GraphicsCommandList* command_list,
+    VrsCommandListSlot& slot, uint8_t category) {
+    const uint64_t serial = g_gpp.next_serial.fetch_add(1, std::memory_order_relaxed);
+    auto& entry = g_gpp.entries[serial & (kGppQueries - 1)];
+    entry.next.store(kGppNone, std::memory_order_relaxed);
+    entry.category.store(category, std::memory_order_relaxed);
+    entry.parity.store(static_cast<uint8_t>(
+        g_present_count.load(std::memory_order_relaxed) & 1u), std::memory_order_relaxed);
+    command_list->EndQuery(g_gpp.heap, D3D12_QUERY_TYPE_TIMESTAMP,
+        static_cast<UINT>(serial & (kGppQueries - 1)));
+    if (slot.profile_open != kGppNone) {
+        g_gpp.entries[slot.profile_open & (kGppQueries - 1)].next.store(
+            serial, std::memory_order_release);
+    }
+    slot.profile_open = serial;
+    slot.profile_category = category;
+}
+
+void gpu_pass_profile_on_bind(ID3D12GraphicsCommandList* command_list,
+    VrsCommandListSlot& slot, ID3D12PipelineState* pipeline_state) {
+    if (!g_gpp.ready.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto* pipeline = pipeline_state != nullptr
+        ? find_vrs_pipeline_slot(pipeline_state) : nullptr;
+    const uint8_t category = pipeline != nullptr
+        ? pipeline->profile_category.load(std::memory_order_relaxed)
+        : static_cast<uint8_t>(w3vr::gpu_pass_profile::Category::Other);
+    if (slot.profile_open != kGppNone && slot.profile_category == category) {
+        return;
+    }
+    gpu_pass_profile_stamp(command_list, slot, category);
+}
+
+// Before Close: the final stamp ends the list's last segment.
+void gpu_pass_profile_on_close(ID3D12GraphicsCommandList* command_list) {
+    if (!g_gpp.ready.load(std::memory_order_acquire) || command_list == nullptr) {
+        return;
+    }
+    auto* slot = vrs_command_list_slot(command_list, false);
+    if (slot == nullptr || slot->profile_open == kGppNone) {
+        return;
+    }
+    gpu_pass_profile_stamp(command_list, *slot,
+        static_cast<uint8_t>(w3vr::gpu_pass_profile::Category::Count));
+    slot->profile_open = kGppNone;
+}
+
+// Reset and ClearState start a new recording without a closing stamp.
+void gpu_pass_profile_on_reset(ID3D12GraphicsCommandList* command_list) {
+    if (command_list == nullptr) {
+        return;
+    }
+    if (auto* slot = vrs_command_list_slot(command_list, false)) {
+        slot->profile_open = kGppNone;
+    }
+}
+
+void gpu_pass_profile_read(const GppResolve& resolve, uint64_t readable_upto) {
+    for (uint64_t serial = resolve.begin; serial < resolve.end; ++serial) {
+        const auto& entry = g_gpp.entries[serial & (kGppQueries - 1)];
+        const auto category = static_cast<w3vr::gpu_pass_profile::Category>(
+            entry.category.load(std::memory_order_relaxed));
+        const uint64_t next = entry.next.load(std::memory_order_acquire);
+        if (category >= w3vr::gpu_pass_profile::Category::Count) {
+            continue;  // closing stamp
+        }
+        if (next == kGppNone || next >= readable_upto || next <= serial ||
+            next - serial >= kGppQueries) {
+            ++g_gpp.window.rejected;
+            continue;
+        }
+        if (g_gpp.window.add(entry.parity.load(std::memory_order_relaxed), category,
+                g_gpp.ticks[serial & (kGppQueries - 1)], g_gpp.ticks[next & (kGppQueries - 1)],
+                g_gpp.frequency)) {
+            ++g_gpp.total_segments;
+        }
+    }
+}
+
+void gpu_pass_profile_log() {
+    namespace gpp = w3vr::gpu_pass_profile;
+    auto& window = g_gpp.window;
+    const double pairs = std::max(1.0, static_cast<double>(g_gpp.window_presents) / 2.0);
+    char line[1024]{};
+    int offset = snprintf(line, sizeof(line),
+        "GPU pass profile: presents=%llu ms/pair=%.2f (parity0 %.2f, parity1 %.2f)",
+        static_cast<unsigned long long>(g_gpp.window_presents),
+        (window.total(0) + window.total(1)) / pairs, window.total(0) / pairs,
+        window.total(1) / pairs);
+    for (size_t index = 0; index < gpp::kCategoryCount && offset > 0 &&
+         offset < static_cast<int>(sizeof(line)); ++index) {
+        const double parity0 = window.ms[0][index] / pairs;
+        const double parity1 = window.ms[1][index] / pairs;
+        if (parity0 + parity1 < 0.005) {
+            continue;
+        }
+        offset += snprintf(line + offset, sizeof(line) - offset, " %s=%.2f/%.2f(%llu)",
+            gpp::name(static_cast<gpp::Category>(index)), parity0, parity1,
+            static_cast<unsigned long long>(
+                (window.segments[0][index] + window.segments[1][index]) /
+                std::max<uint64_t>(1, g_gpp.window_presents)));
+    }
+    if (offset > 0 && offset < static_cast<int>(sizeof(line))) {
+        snprintf(line + offset, sizeof(line) - offset, " rejected=%llu",
+            static_cast<unsigned long long>(window.rejected));
+    }
+    log_vrs_line("%s", line);
+    window = {};
+    g_gpp.window_presents = 0;
+}
+
+// [FEATURE:GPU-PASS-PROFILE 2/3] Once per Present on the present thread.
+void gpu_pass_profile_on_present() {
+    if (!g_config.perf_gpu_pass_profile ||
+        !g_vrs_measurement_active.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (!g_gpp.tried) {
+        if (g_command_queue == nullptr || g_d3d12_device == nullptr) {
+            return;
+        }
+        g_gpp.tried = true;
+        const bool ready = gpu_pass_profile_create();
+        g_gpp.ready.store(ready, std::memory_order_release);
+        log_vrs_line(ready ? "GPU pass profile ready (%u timestamps, %llu ticks/s)"
+                           : "GPU pass profile: WARNING could not create timestamps (%u, %llu)",
+            kGppQueries, static_cast<unsigned long long>(g_gpp.frequency));
+        g_gpp.resolved_upto = g_gpp.next_serial.load(std::memory_order_relaxed);
+        return;
+    }
+    if (!g_gpp.ready.load(std::memory_order_relaxed)) {
+        return;
+    }
+    // Read the resolves whose successor has completed too.
+    const uint64_t completed = g_gpp.fence->GetCompletedValue();
+    while (g_gpp.pending.size() >= 2 && completed != UINT64_MAX &&
+        g_gpp.pending[1].fence_value <= completed) {
+        gpu_pass_profile_read(g_gpp.pending[0], g_gpp.pending[1].end);
+        g_gpp.pending.pop_front();
+    }
+    // Resolve what was allocated up to two Presents ago.
+    const uint64_t target = g_gpp.marks[0];
+    g_gpp.marks[0] = g_gpp.marks[1];
+    g_gpp.marks[1] = g_gpp.marks[2];
+    g_gpp.marks[2] = g_gpp.next_serial.load(std::memory_order_relaxed);
+    if (target > g_gpp.resolved_upto) {
+        uint64_t begin = g_gpp.resolved_upto;
+        if (target - begin >= kGppQueries) {
+            begin = target - kGppQueries + 1;  // lapped: the oldest are gone
+        }
+        const uint32_t slot = static_cast<uint32_t>(g_gpp.fence_value % kGppResolveSlots);
+        if (g_gpp.slot_fence[slot] <= completed && completed != UINT64_MAX &&
+            SUCCEEDED(g_gpp.allocators[slot]->Reset()) &&
+            SUCCEEDED(g_gpp.lists[slot]->Reset(g_gpp.allocators[slot], nullptr))) {
+            auto* list = g_gpp.lists[slot];
+            const auto resolve = [&](uint64_t from, uint64_t to) {
+                const auto index = static_cast<UINT>(from & (kGppQueries - 1));
+                list->ResolveQueryData(g_gpp.heap, D3D12_QUERY_TYPE_TIMESTAMP, index,
+                    static_cast<UINT>(to - from), g_gpp.readback,
+                    uint64_t{index} * sizeof(uint64_t));
+            };
+            const uint64_t wrap = (begin | (kGppQueries - 1)) + 1;
+            if (target > wrap) {
+                resolve(begin, wrap);
+                resolve(wrap, target);
+            } else {
+                resolve(begin, target);
+            }
+            if (SUCCEEDED(list->Close())) {
+                ID3D12CommandList* submit[]{list};
+                g_execute_command_lists(g_command_queue, 1, submit);
+                if (SUCCEEDED(g_command_queue->Signal(g_gpp.fence, ++g_gpp.fence_value))) {
+                    g_gpp.slot_fence[slot] = g_gpp.fence_value;
+                    g_gpp.pending.push_back({begin, target, g_gpp.fence_value});
+                    g_gpp.resolved_upto = target;
+                }
+            }
+        }
+    }
+    if (++g_gpp.window_presents >= kGppLogPresents) {
+        gpu_pass_profile_log();
+    }
+}
+
 void apply_vrs_pipeline_rate(
     ID3D12GraphicsCommandList* command_list,
     ID3D12PipelineState* pipeline_state) {
@@ -16454,6 +16759,8 @@ void apply_vrs_pipeline_rate(
         (g_config.vrs_class_mask & vrs_class_bit(pipeline_class)) != 0
             ? g_config.vrs_uniform_rate
             : D3D12_SHADING_RATE_1X1);
+    // [FEATURE:GPU-PASS-PROFILE 3/3] Segment stamps on category changes.
+    gpu_pass_profile_on_bind(command_list, *slot, pipeline_state);
 }
 
 // Reset and ClearState return a list to 1x1 with passthrough combiners and
@@ -16562,6 +16869,7 @@ HRESULT STDMETHODCALLTYPE hook_reset_command_list_vrs(
     const HRESULT result =
         hook_reset_command_list(command_list, allocator, initial_state);
     if (SUCCEEDED(result)) {
+        gpu_pass_profile_on_reset(command_list);
         reset_vrs_list_rate(command_list, initial_state);
     }
     return result;
@@ -16580,11 +16888,13 @@ void STDMETHODCALLTYPE hook_clear_state_vrs(
     ID3D12GraphicsCommandList* command_list,
     ID3D12PipelineState* pipeline_state) {
     g_clear_state(command_list, pipeline_state);
+    gpu_pass_profile_on_reset(command_list);
     reset_vrs_list_rate(command_list, pipeline_state);
 }
 
 HRESULT STDMETHODCALLTYPE hook_close_command_list_vrs(
     ID3D12GraphicsCommandList* command_list) {
+    gpu_pass_profile_on_close(command_list);
     // A failed Close also ends the recording; the list needs a Reset.
     const HRESULT result = g_close_command_list(command_list);
     reset_vrs_list_rate(command_list, nullptr);
@@ -17696,6 +18006,8 @@ void load_config() {
             g_config.perf_shadow_profile = g_config.vrs_log_file &&
                 read_ini_bool("perf", "shadow_profile", false);
         }
+        g_config.perf_gpu_pass_profile = g_config.vrs_log_file &&
+            read_ini_bool("perf", "gpu_pass_profile", false);
         // [FIX:REMASTER-PAIR-JITTER 2/6] [FIX:REMASTER-PAIR-NOISE 2/4]
         // Default on (this fork, as in kaarele's release settings).
         g_config.remaster_pair_jitter = false;
@@ -66327,6 +66639,7 @@ HRESULT STDMETHODCALLTYPE hook_present(IDXGISwapChain* swapchain, UINT sync_inte
 
     const auto frame = ++g_present_count;
     remaster_drs_on_present();
+    gpu_pass_profile_on_present();
     latch_streamline_menu_mono();
     record_route_flight_present(frame);
     test_mode_on_present(frame);
@@ -67055,6 +67368,7 @@ HRESULT STDMETHODCALLTYPE hook_present1(
     handle_puredark_afw_visual_debug_hotkey();
     const auto frame = ++g_present_count;
     remaster_drs_on_present();
+    gpu_pass_profile_on_present();
     latch_streamline_menu_mono();
     record_route_flight_present(frame);
     test_mode_on_present(frame);

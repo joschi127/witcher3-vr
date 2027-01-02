@@ -134,6 +134,14 @@ if(BUILD_TESTING)
     add_test(NAME renderer_remaster_drs_policy
         COMMAND w3vr_remaster_drs_policy_tests)
 
+    add_executable(w3vr_gpu_pass_profile_policy_tests
+        tests/gpu_pass_profile_policy_tests.cpp
+    )
+    target_include_directories(w3vr_gpu_pass_profile_policy_tests
+        PRIVATE src)
+    add_test(NAME renderer_gpu_pass_profile_policy
+        COMMAND w3vr_gpu_pass_profile_policy_tests)
+
     add_executable(w3vr_spectator_view_policy_tests
         tests/spectator_view_policy_tests.cpp
     )
