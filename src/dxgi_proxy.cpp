@@ -734,8 +734,9 @@ struct Config {
     int remaster_shadow_pair_reuse{};
     bool perf_shadow_profile{false};
     // [FEATURE:GPU-PASS-PROFILE] [perf] gpu_pass_profile: GPU time per pass
-    // category and eye in the VRS census log (needs the VRS detours, mode=3).
-    bool perf_gpu_pass_profile{false};
+    // category and eye in the VRS census log (needs the VRS detours, mode=3);
+    // 2 adds the most expensive shaders (a stamp at every pipeline change).
+    int perf_gpu_pass_profile{0};
     // 5.01 strict Stereo: _pair_jitter gives both eye renders of a pair the
     // same temporal jitter sample, advancing once per pair, so each eye's own
     // DLSS history sees the whole Halton sequence; _pair_noise does the same
@@ -16055,8 +16056,10 @@ struct VrsPipelineSlot {
     std::atomic<uint64_t> rtv_formats{};
     std::atomic<uint64_t> vs_hash{};
     std::atomic<uint64_t> ps_hash{};
-    // [FEATURE:GPU-PASS-PROFILE] w3vr::gpu_pass_profile::Category.
+    // [FEATURE:GPU-PASS-PROFILE] w3vr::gpu_pass_profile::Category, and the
+    // pixel (graphics) or compute shader hash for gpu_pass_profile=2.
     std::atomic<uint8_t> profile_category{};
+    std::atomic<uint64_t> profile_key{};
 };
 std::array<VrsPipelineSlot, kVrsPipelineSlotCount> g_vrs_pipeline_slots{};
 std::atomic<uint32_t> g_vrs_pipeline_table_misses{};
@@ -16117,6 +16120,10 @@ void note_vrs_graphics_pipeline(
         classified ? hash_shader_bytecode(desc.VS) : 0,
         classified ? hash_shader_bytecode(desc.PS) : 0);
     if (auto* slot = find_vrs_pipeline_slot(pipeline)) {
+        if (g_config.perf_gpu_pass_profile >= 2) {
+            slot->profile_key.store(classified ? slot->ps_hash.load(std::memory_order_relaxed)
+                : hash_shader_bytecode(desc.PS), std::memory_order_relaxed);
+        }
         slot->profile_category.store(static_cast<uint8_t>(
             w3vr::gpu_pass_profile::classify_graphics(desc.NumRenderTargets,
                 static_cast<uint32_t>(desc.DSVFormat), desc.SampleDesc.Count,
@@ -16127,9 +16134,13 @@ void note_vrs_graphics_pipeline(
 // Compute PSOs are bound with SetPipelineState too. They are recorded as
 // excluded so that unknown_pso_binds counts only PSOs whose creation path
 // no detour saw.
-void note_vrs_compute_pipeline(ID3D12PipelineState* pipeline) {
+void note_vrs_compute_pipeline(ID3D12PipelineState* pipeline,
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc) {
     store_vrs_pipeline_slot(pipeline, VrsPipelineClass::Excluded, 0, 0, 0, 0);
     if (auto* slot = find_vrs_pipeline_slot(pipeline)) {
+        if (g_config.perf_gpu_pass_profile >= 2) {
+            slot->profile_key.store(hash_shader_bytecode(desc.CS), std::memory_order_relaxed);
+        }
         slot->profile_category.store(static_cast<uint8_t>(
             w3vr::gpu_pass_profile::Category::Compute), std::memory_order_relaxed);
     }
@@ -16249,6 +16260,7 @@ struct alignas(64) VrsCommandListSlot {
     // (kGppNone if none) and the category of the segment it starts.
     uint64_t profile_open{~uint64_t{}};
     uint8_t profile_category{};
+    const void* profile_pipeline{};
 };
 std::array<VrsCommandListSlot, kVrsCommandListSlotCount>
     g_vrs_command_list_slots{};
@@ -16459,17 +16471,38 @@ constexpr uint32_t kGppQueryBits = 16;
 constexpr uint32_t kGppQueries = 1u << kGppQueryBits;
 constexpr uint32_t kGppResolveSlots = 4;
 constexpr uint64_t kGppLogPresents = 600;
+// Submission brackets: prerecorded lists that stamp before and after each
+// ExecuteCommandLists on the swapchain queue, so GPU time outside all
+// submissions (real idle) can be told from unstamped work inside one.
+constexpr uint32_t kGppBrackets = 512;
+constexpr uint64_t kGppBracketReusePresents = 8;
 
 struct GppEntry {
     std::atomic<uint64_t> next{kGppNone};  // serial of the segment's end stamp
     std::atomic<uint8_t> category{};
     std::atomic<uint8_t> parity{};
+    std::atomic<uint64_t> key{};  // shader hash (gpu_pass_profile=2)
+};
+
+struct GppBracket {
+    ID3D12CommandAllocator* allocator{};
+    ID3D12GraphicsCommandList* lists[2]{};
+    std::atomic<uint64_t> present{~uint64_t{}};  // submitted during, or ~0 if read
+    std::atomic<uintptr_t> caller{};
+    std::atomic<uint32_t> list_count{};
+};
+
+struct GppShaderStats {
+    double ms[2]{};
+    uint64_t segments{};
+    uint8_t category{};
 };
 
 struct GppResolve {
     uint64_t begin{};
     uint64_t end{};
     uint64_t fence_value{};
+    uint64_t present{};
 };
 
 struct GpuPassProfiler {
@@ -16478,6 +16511,13 @@ struct GpuPassProfiler {
     ID3D12QueryHeap* heap{};
     ID3D12Resource* readback{};
     const uint64_t* ticks{};
+    ID3D12QueryHeap* bracket_heap{};
+    ID3D12Resource* bracket_readback{};
+    const uint64_t* bracket_ticks{};
+    std::array<GppBracket, kGppBrackets> brackets{};
+    std::atomic<uint64_t> next_bracket{};
+    std::atomic<uint64_t> brackets_skipped{};
+    uint64_t bracket_resolved_present{};  // Present count at the last read resolve
     ID3D12Fence* fence{};
     uint64_t fence_value{};
     uint64_t frequency{};
@@ -16493,6 +16533,12 @@ struct GpuPassProfiler {
     w3vr::gpu_pass_profile::Window window;
     uint64_t window_presents{};
     uint64_t total_segments{};
+    std::unordered_map<uint64_t, GppShaderStats> shaders;
+    // Segment intervals of the window (ticks, parity in bit 0 of begin's
+    // slot) for the idle-gap summary.
+    struct Interval { uint64_t begin; uint64_t end; uint8_t parity; bool bracket;
+        uintptr_t caller; uint32_t lists; };
+    std::vector<Interval> intervals;
 };
 GpuPassProfiler g_gpp;
 
@@ -16526,6 +16572,36 @@ bool gpu_pass_profile_create() {
         return false;
     }
     g_gpp.ticks = static_cast<const uint64_t*>(mapped);
+    heap_desc.Count = kGppBrackets * 2;
+    buffer.Width = uint64_t{kGppBrackets} * 2 * sizeof(uint64_t);
+    void* bracket_mapped{};
+    if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&g_gpp.bracket_heap))) ||
+        FAILED(device->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE,
+            &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&g_gpp.bracket_readback))) ||
+        FAILED(g_gpp.bracket_readback->Map(0, nullptr, &bracket_mapped)) ||
+        bracket_mapped == nullptr) {
+        return false;
+    }
+    g_gpp.bracket_ticks = static_cast<const uint64_t*>(bracket_mapped);
+    for (uint32_t index = 0; index < kGppBrackets; ++index) {
+        auto& bracket = g_gpp.brackets[index];
+        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                IID_PPV_ARGS(&bracket.allocator)))) {
+            return false;
+        }
+        for (uint32_t side = 0; side < 2; ++side) {
+            if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    bracket.allocator, nullptr, IID_PPV_ARGS(&bracket.lists[side])))) {
+                return false;
+            }
+            bracket.lists[side]->EndQuery(g_gpp.bracket_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+                index * 2 + side);
+            if (FAILED(bracket.lists[side]->Close())) {
+                return false;
+            }
+        }
+    }
     for (uint32_t slot = 0; slot < kGppResolveSlots; ++slot) {
         if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                 IID_PPV_ARGS(&g_gpp.allocators[slot]))) ||
@@ -16540,11 +16616,12 @@ bool gpu_pass_profile_create() {
 
 // Recording thread of |command_list|; |slot| is the list's VRS record.
 void gpu_pass_profile_stamp(ID3D12GraphicsCommandList* command_list,
-    VrsCommandListSlot& slot, uint8_t category) {
+    VrsCommandListSlot& slot, uint8_t category, uint64_t key = 0) {
     const uint64_t serial = g_gpp.next_serial.fetch_add(1, std::memory_order_relaxed);
     auto& entry = g_gpp.entries[serial & (kGppQueries - 1)];
     entry.next.store(kGppNone, std::memory_order_relaxed);
     entry.category.store(category, std::memory_order_relaxed);
+    entry.key.store(key, std::memory_order_relaxed);
     entry.parity.store(static_cast<uint8_t>(
         g_present_count.load(std::memory_order_relaxed) & 1u), std::memory_order_relaxed);
     command_list->EndQuery(g_gpp.heap, D3D12_QUERY_TYPE_TIMESTAMP,
@@ -16567,6 +16644,15 @@ void gpu_pass_profile_on_bind(ID3D12GraphicsCommandList* command_list,
     const uint8_t category = pipeline != nullptr
         ? pipeline->profile_category.load(std::memory_order_relaxed)
         : static_cast<uint8_t>(w3vr::gpu_pass_profile::Category::Other);
+    if (g_config.perf_gpu_pass_profile >= 2) {
+        if (slot.profile_open != kGppNone && slot.profile_pipeline == pipeline_state) {
+            return;
+        }
+        slot.profile_pipeline = pipeline_state;
+        gpu_pass_profile_stamp(command_list, slot, category,
+            pipeline != nullptr ? pipeline->profile_key.load(std::memory_order_relaxed) : 0);
+        return;
+    }
     if (slot.profile_open != kGppNone && slot.profile_category == category) {
         return;
     }
@@ -16611,10 +16697,19 @@ void gpu_pass_profile_read(const GppResolve& resolve, uint64_t readable_upto) {
             ++g_gpp.window.rejected;
             continue;
         }
-        if (g_gpp.window.add(entry.parity.load(std::memory_order_relaxed), category,
-                g_gpp.ticks[serial & (kGppQueries - 1)], g_gpp.ticks[next & (kGppQueries - 1)],
-                g_gpp.frequency)) {
+        const uint8_t parity = entry.parity.load(std::memory_order_relaxed) & 1u;
+        const uint64_t begin_tick = g_gpp.ticks[serial & (kGppQueries - 1)];
+        const uint64_t end_tick = g_gpp.ticks[next & (kGppQueries - 1)];
+        if (g_gpp.window.add(parity, category, begin_tick, end_tick, g_gpp.frequency)) {
             ++g_gpp.total_segments;
+            g_gpp.intervals.push_back({begin_tick, end_tick, parity, false, 0, 0});
+            if (g_config.perf_gpu_pass_profile >= 2) {
+                auto& stats = g_gpp.shaders[entry.key.load(std::memory_order_relaxed)];
+                stats.ms[parity] += static_cast<double>(end_tick - begin_tick) * 1000.0 /
+                    static_cast<double>(g_gpp.frequency);
+                ++stats.segments;
+                stats.category = static_cast<uint8_t>(category);
+            }
         }
     }
 }
@@ -16647,9 +16742,168 @@ void gpu_pass_profile_log() {
             static_cast<unsigned long long>(window.rejected));
     }
     log_vrs_line("%s", line);
+    // GPU idle between the stamped segments, by the parities around each gap:
+    // 0->1 is between the two renders of a pair, 1->0 between pairs.
+    if (!g_gpp.intervals.empty()) {
+        auto& intervals = g_gpp.intervals;
+        std::sort(intervals.begin(), intervals.end(),
+            [](const auto& a, const auto& b) { return a.begin < b.begin; });
+        double gap_ms[2][2]{};
+        uint64_t gap_count[2][2]{};
+        double gap_max[2][2]{};
+        uint64_t covered_end = intervals.front().end;
+        uint8_t last_parity = intervals.front().parity;
+        const double to_ms = 1000.0 / static_cast<double>(g_gpp.frequency);
+        double bracket_ms{};
+        uint64_t bracket_count{};
+        for (const auto& interval : intervals) {
+            if (interval.bracket) {
+                bracket_ms += static_cast<double>(interval.end - interval.begin) * to_ms;
+                ++bracket_count;
+            }
+        }
+        for (size_t index = 1; index < intervals.size(); ++index) {
+            const auto& interval = intervals[index];
+            if (interval.begin > covered_end) {
+                const double gap = static_cast<double>(interval.begin - covered_end) * to_ms;
+                if (gap < 100.0) {
+                    gap_ms[last_parity][interval.parity] += gap;
+                    ++gap_count[last_parity][interval.parity];
+                    gap_max[last_parity][interval.parity] =
+                        std::max(gap_max[last_parity][interval.parity], gap);
+                }
+            }
+            if (interval.end > covered_end) {
+                covered_end = interval.end;
+                last_parity = interval.parity;
+            }
+        }
+        const double wall = static_cast<double>(covered_end - intervals.front().begin) * to_ms;
+        log_vrs_line("GPU pass profile submissions: %.1f/pair, inside ms/pair=%.2f, skipped=%llu",
+            bracket_count / pairs, bracket_ms / pairs,
+            static_cast<unsigned long long>(g_gpp.brackets_skipped.exchange(0)));
+        // Per submitting call site: time inside its brackets and the part of it
+        // not covered by stamped segments (copies, clears, barriers, lists
+        // without a pipeline bind).
+        {
+            struct CallerStats { double ms{}; double stamped{}; uint64_t count{}; uint64_t lists{}; };
+            std::unordered_map<uintptr_t, CallerStats> callers;
+            size_t first_stamp = 0;
+            std::vector<const GpuPassProfiler::Interval*> stamped;
+            for (const auto& interval : intervals) {
+                if (!interval.bracket) {
+                    stamped.push_back(&interval);
+                }
+            }
+            for (const auto& interval : intervals) {
+                if (!interval.bracket) {
+                    continue;
+                }
+                auto& stats = callers[interval.caller];
+                stats.ms += static_cast<double>(interval.end - interval.begin) * to_ms;
+                ++stats.count;
+                stats.lists += interval.lists;
+                while (first_stamp < stamped.size() && stamped[first_stamp]->end <= interval.begin) {
+                    ++first_stamp;
+                }
+                for (size_t index = first_stamp; index < stamped.size() &&
+                     stamped[index]->begin < interval.end; ++index) {
+                    const uint64_t begin = std::max(stamped[index]->begin, interval.begin);
+                    const uint64_t end = std::min(stamped[index]->end, interval.end);
+                    if (end > begin) {
+                        stats.stamped += static_cast<double>(end - begin) * to_ms;
+                    }
+                }
+            }
+            std::vector<std::pair<uintptr_t, CallerStats>> sorted(callers.begin(), callers.end());
+            std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+                return a.second.ms - a.second.stamped > b.second.ms - b.second.stamped;
+            });
+            for (size_t index = 0; index < sorted.size() && index < 12; ++index) {
+                const auto& [caller, stats] = sorted[index];
+                HMODULE module{};
+                char name[MAX_PATH]{"?"};
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCSTR>(caller), &module) && module != nullptr) {
+                    GetModuleFileNameA(module, name, sizeof(name));
+                }
+                const char* base_name = strrchr(name, '\\');
+                log_vrs_line("GPU pass profile submitter %zu: %s+0x%llx calls/pair=%.1f "
+                    "lists/call=%.1f ms/pair=%.3f unstamped ms/pair=%.3f", index + 1,
+                    base_name != nullptr ? base_name + 1 : name,
+                    static_cast<unsigned long long>(caller - reinterpret_cast<uintptr_t>(module)),
+                    stats.count / pairs, static_cast<double>(stats.lists) /
+                        static_cast<double>(std::max<uint64_t>(1, stats.count)),
+                    stats.ms / pairs, (stats.ms - stats.stamped) / pairs);
+            }
+        }
+        log_vrs_line("GPU pass profile idle: wall ms/pair=%.2f idle ms/pair 0->0=%.2f(%.1f/pair,"
+            " max %.2f) 0->1=%.2f(%.1f, max %.2f) 1->0=%.2f(%.1f, max %.2f) 1->1=%.2f(%.1f,"
+            " max %.2f)", wall / pairs,
+            gap_ms[0][0] / pairs, gap_count[0][0] / pairs, gap_max[0][0],
+            gap_ms[0][1] / pairs, gap_count[0][1] / pairs, gap_max[0][1],
+            gap_ms[1][0] / pairs, gap_count[1][0] / pairs, gap_max[1][0],
+            gap_ms[1][1] / pairs, gap_count[1][1] / pairs, gap_max[1][1]);
+        intervals.clear();
+    }
+    if (!g_gpp.shaders.empty()) {
+        std::vector<std::pair<uint64_t, GppShaderStats>> top(
+            g_gpp.shaders.begin(), g_gpp.shaders.end());
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) {
+            return a.second.ms[0] + a.second.ms[1] > b.second.ms[0] + b.second.ms[1];
+        });
+        const size_t count = std::min<size_t>(top.size(), 40);
+        for (size_t index = 0; index < count; ++index) {
+            const auto& [key, stats] = top[index];
+            log_vrs_line("GPU pass profile shader %2zu: %016llx %-11s ms/pair=%.3f/%.3f "
+                "segments/present=%.1f", index + 1, static_cast<unsigned long long>(key),
+                gpp::name(static_cast<gpp::Category>(stats.category)), stats.ms[0] / pairs,
+                stats.ms[1] / pairs, static_cast<double>(stats.segments) /
+                    static_cast<double>(std::max<uint64_t>(1, g_gpp.window_presents)));
+        }
+        log_vrs_line("GPU pass profile shaders: %zu distinct", top.size());
+        g_gpp.shaders.clear();
+    }
     window = {};
     g_gpp.window_presents = 0;
 }
+
+// Brackets one ExecuteCommandLists call on the swapchain queue.
+struct GppSubmitBracket {
+    ID3D12CommandQueue* queue{};
+    GppBracket* bracket{};
+    GppSubmitBracket(ID3D12CommandQueue* submit_queue, uintptr_t caller, UINT list_count) {
+        if (g_config.perf_gpu_pass_profile == 0 || submit_queue == nullptr ||
+            submit_queue != g_command_queue || !g_gpp.ready.load(std::memory_order_acquire)) {
+            return;
+        }
+        const uint64_t present = g_present_count.load(std::memory_order_relaxed);
+        auto& candidate = g_gpp.brackets[
+            g_gpp.next_bracket.fetch_add(1, std::memory_order_relaxed) % kGppBrackets];
+        // Skip while the slot's last use is unread or too recent to be done.
+        uint64_t expected = ~uint64_t{};
+        if (!candidate.present.compare_exchange_strong(expected, present,
+                std::memory_order_acq_rel)) {
+            g_gpp.brackets_skipped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        queue = submit_queue;
+        bracket = &candidate;
+        bracket->caller.store(caller, std::memory_order_relaxed);
+        bracket->list_count.store(list_count, std::memory_order_relaxed);
+        ID3D12CommandList* lists[]{bracket->lists[0]};
+        g_execute_command_lists(queue, 1, lists);
+    }
+    ~GppSubmitBracket() {
+        if (bracket != nullptr) {
+            ID3D12CommandList* lists[]{bracket->lists[1]};
+            g_execute_command_lists(queue, 1, lists);
+        }
+    }
+    GppSubmitBracket(const GppSubmitBracket&) = delete;
+    GppSubmitBracket& operator=(const GppSubmitBracket&) = delete;
+};
 
 // [FEATURE:GPU-PASS-PROFILE 2/3] Once per Present on the present thread.
 void gpu_pass_profile_on_present() {
@@ -16678,7 +16932,26 @@ void gpu_pass_profile_on_present() {
     while (g_gpp.pending.size() >= 2 && completed != UINT64_MAX &&
         g_gpp.pending[1].fence_value <= completed) {
         gpu_pass_profile_read(g_gpp.pending[0], g_gpp.pending[1].end);
+        g_gpp.bracket_resolved_present = g_gpp.pending[1].present;
         g_gpp.pending.pop_front();
+    }
+    // Brackets submitted before the Present of the last completed resolve
+    // (minus one, so their lists have run) are in the bracket readback.
+    for (auto& bracket : g_gpp.brackets) {
+        const uint64_t present = bracket.present.load(std::memory_order_acquire);
+        if (present == ~uint64_t{} || present + 1 >= g_gpp.bracket_resolved_present) {
+            continue;
+        }
+        const auto index = static_cast<size_t>(&bracket - g_gpp.brackets.data());
+        const uint64_t begin_tick = g_gpp.bracket_ticks[index * 2];
+        const uint64_t end_tick = g_gpp.bracket_ticks[index * 2 + 1];
+        if (end_tick > begin_tick && (end_tick - begin_tick) < g_gpp.frequency / 10) {
+            g_gpp.intervals.push_back({begin_tick, end_tick,
+                static_cast<uint8_t>(present & 1u), true,
+                bracket.caller.load(std::memory_order_relaxed),
+                bracket.list_count.load(std::memory_order_relaxed)});
+        }
+        bracket.present.store(~uint64_t{}, std::memory_order_release);
     }
     // Resolve what was allocated up to two Presents ago.
     const uint64_t target = g_gpp.marks[0];
@@ -16708,12 +16981,15 @@ void gpu_pass_profile_on_present() {
             } else {
                 resolve(begin, target);
             }
+            list->ResolveQueryData(g_gpp.bracket_heap, D3D12_QUERY_TYPE_TIMESTAMP, 0,
+                kGppBrackets * 2, g_gpp.bracket_readback, 0);
             if (SUCCEEDED(list->Close())) {
                 ID3D12CommandList* submit[]{list};
                 g_execute_command_lists(g_command_queue, 1, submit);
                 if (SUCCEEDED(g_command_queue->Signal(g_gpp.fence, ++g_gpp.fence_value))) {
                     g_gpp.slot_fence[slot] = g_gpp.fence_value;
-                    g_gpp.pending.push_back({begin, target, g_gpp.fence_value});
+                    g_gpp.pending.push_back({begin, target, g_gpp.fence_value,
+                        g_present_count.load(std::memory_order_relaxed)});
                     g_gpp.resolved_upto = target;
                 }
             }
@@ -16854,10 +17130,10 @@ HRESULT STDMETHODCALLTYPE hook_create_compute_pipeline_state_vrs(
     void** pipeline_state) {
     const HRESULT hr = hook_create_compute_pipeline_state(
         device, desc, riid, pipeline_state);
-    if (SUCCEEDED(hr) && pipeline_state != nullptr &&
+    if (SUCCEEDED(hr) && desc != nullptr && pipeline_state != nullptr &&
         *pipeline_state != nullptr) {
         note_vrs_compute_pipeline(
-            static_cast<ID3D12PipelineState*>(*pipeline_state));
+            static_cast<ID3D12PipelineState*>(*pipeline_state), *desc);
     }
     return hr;
 }
@@ -18006,8 +18282,8 @@ void load_config() {
             g_config.perf_shadow_profile = g_config.vrs_log_file &&
                 read_ini_bool("perf", "shadow_profile", false);
         }
-        g_config.perf_gpu_pass_profile = g_config.vrs_log_file &&
-            read_ini_bool("perf", "gpu_pass_profile", false);
+        g_config.perf_gpu_pass_profile = g_config.vrs_log_file
+            ? std::clamp(read_ini_int("perf", "gpu_pass_profile", 0), 0, 2) : 0;
         // [FIX:REMASTER-PAIR-JITTER 2/6] [FIX:REMASTER-PAIR-NOISE 2/4]
         // Default on (this fork, as in kaarele's release settings).
         g_config.remaster_pair_jitter = false;
@@ -25182,6 +25458,9 @@ void STDMETHODCALLTYPE hook_execute_command_lists(
     ID3D12CommandQueue* queue,
     UINT num_command_lists,
     ID3D12CommandList* const* command_lists) {
+    // [FEATURE:GPU-PASS-PROFILE] Measurement only: stamps around the call.
+    GppSubmitBracket gpp_bracket{queue,
+        reinterpret_cast<uintptr_t>(_ReturnAddress()), num_command_lists};
     diagnose_command_list_vtables(num_command_lists, command_lists);
     for (UINT index = 0; command_lists != nullptr && index < num_command_lists;
         ++index) {

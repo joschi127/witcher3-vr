@@ -1501,3 +1501,35 @@ mod script check on 5.02, launcher settings on 5.02 (new keys `SharpenStrength`,
       `eye_mismatches=0`, shadow pair reuse 1930/1931, 0 refused OpenXR frames.
 - Open: headset session (visible steps, flicker, controller under Virtual Desktop pacing); menus,
   loading, cutscenes and D3D12 debug layer; 5.01/5.01c and 4.04 headless regression runs.
+
+## 2027-01-02: VR Ultra GPU budget on 5.02 (headless, branch `perf/ultra-vr`)
+- Setup: 5.02, AMD RX 7900 XTX, openxr-null-runtime unpaced at the headset's size and FOV
+  (`2060x1724` per eye, Virtual Desktop High with a slightly reduced FOV), FSR per eye at 100%,
+  diagnostics off, the same outdoor save (Continue), 90 s of gameplay with camera turns. Frames/s
+  from the null runtime's log, median of the gameplay windows; repeat runs agree within 0.4 fps.
+- Headset reference (HS10, VR Ultra + dynamic FSR 65-100%): smooth, but the scale stayed at 65%.
+- VR Ultra base: 78.1 fps (12.80 ms per eye pair); 90 Hz needs 11.11 ms.
+- One option group at the High level each, rest Ultra (fps): shadows 80.7 (shadow map 3072 ->
+  2048 is all of it; distance scale alone nothing), foliage distance 79.1, grass density 78.7,
+  GTAO quality 83.7, LOD/terrain/water 78.6, textures 79.3; everything High 89.2.
+- Best trade: Ultra with `GTAOQuality=2` and `CascadeShadowmapSize=2048`: 85.3 fps (11.72 ms),
+  +9%, keeps Ultra textures, foliage, grass, LOD and shadow distance.
+- VRS upper bound (`[vrs] mode=3`, uniform 2x2 on G-buffer, decal and scene HDR everywhere):
+  81.7 vs 77.9 fps (-0.6 ms per pair). Fixed foveated rendering would shade only the periphery
+  coarsely, so it could save about half of that: not worth the build for this GPU.
+- GPU pass profile (`[perf] gpu_pass_profile`, new, measurement only) at VR Ultra, per eye:
+  compute 2.55 ms, post 1.24, G-buffer 0.79, UI/stencil passes 0.41, scene HDR 0.33, scene depth
+  0.07; sun shadows 0.62 ms once per pair (shadow pair reuse works). Top shaders per eye: GTAO
+  (compute, 0.57 ms), sun-shadow resolve with 39 PCF taps (pixel, 0.54), the FSR 4 ML upscaler
+  passes (0.37 + 0.17), tiled lighting (compute, 0.37); the rest is spread over about 130
+  shaders below 0.25 ms each.
+- Gaps: stamped passes cover 11.5 of 12.8 ms per pair. Submission brackets attribute the rest:
+  about 0.58 ms of unstamped engine work (copies, clears and barriers before or between binds),
+  0.36 ms for the mod's OpenXR composition per pair (scene copy, HUD blend, spectator, fade),
+  0.15 ms in two smaller mod submissions, and only about 0.2 ms of real GPU idle. The CPU is not
+  the limit (pair barrier waits 0.001 ms per Present).
+- Conclusion: on this GPU the gap to 90 Hz at VR Ultra is settings-bound; no duplicated per-eye
+  work of significant size is left (shadows are already shared). Candidates not done: sharing
+  view-independent compute between the eyes (many small passes, needs per-pass engine analysis),
+  trimming the mod's per-pair composition (at most 0.1-0.2 ms).
+- Open: headset check of Ultra with GTAO High and shadow map 2048 plus dynamic FSR 75-100%.
